@@ -1,0 +1,93 @@
+# Sequence, step 2: sides, titles, trims and fades, zoom, gaps, changed and missing files, reopen.
+# Media: python3 scripts/selftest/make-sequence-media.py (see sequence-step1.txt). The run also writes, rewrites and
+# moves /tmp/tape-seq-bounce.wav to play a file that changes and then goes missing.
+wait 1
+key cmd+shift+r
+sequence testfile write /tmp/tape-seq-bounce.wav 10
+sequence drop end /tmp/tape-seq-01.wav /tmp/tape-seq-02.wav /tmp/tape-seq-03.wav /tmp/tape-seq-04.wav /tmp/tape-seq-05.wav /tmp/tape-seq-06.wav /tmp/tape-seq-07.wav /tmp/tape-seq-08.wav /tmp/tape-seq-09.wav /tmp/tape-seq-10.wav /tmp/tape-seq-11.wav /tmp/tape-seq-12.wav
+sequence waitloaded
+sequence mute
+
+# Four sides: B after 03, after 06 and after 09 (rows count the breaks).
+sequence click 3
+key b
+sequence click 7
+key b
+sequence click 11
+key b
+sequence log three breaks
+sequence sides
+# A 14+15+16 s with two 2 s gaps = 49 s; B 17+18+19+4 = 58; C 20+21+22+4 = 67; D 23+24+25+4 = 76.
+sequence target free 1
+sequence sides
+snapshot /tmp/tape-seq-sides.png
+
+# Drag 01 from side A to the end of side C (before the break at row 12): numbers and names follow.
+sequence drag 1 12
+sequence log 01 dragged to the end of side C
+sequence sides
+snapshot /tmp/tape-seq-dragged.png
+# B on a selected break removes it, B again puts it back.
+sequence click 3
+key b
+sequence log break after 03 removed with B (03 selected)
+key cmd+z
+sequence log undo puts it back
+
+# Title: double click, type; the export name follows while typing. Tab goes to the next title, Esc cancels it.
+sequence title 1 Opening Night
+sequence fieldkey tab
+sequence fieldkey esc
+sequence entry 1
+sequence sides
+
+# Trim and fade by the handles on row 1 (02, now "Opening Night"), zoom to its start with S.
+sequence click 1
+key s
+sequence handle 1 trimStart 60
+sequence handle 1 fadeIn 60
+sequence handle 1 shapeIn 0 -40
+sequence entry 1
+snapshot /tmp/tape-seq-zoom-start.png
+key e
+sequence handle 1 trimEnd -60
+sequence handle 1 fadeOut -40
+sequence entry 1
+snapshot /tmp/tape-seq-zoom-end.png
+key e
+sequence entry 1
+key cmd+z
+sequence entry 1 fade out undone
+
+# Gaps: drag up for longer, type one in.
+sequence gapdrag 1 -40
+sequence entry 1
+sequence gaptype 2 4.5
+sequence entry 2
+# F: default fades on the selected track.
+sequence click 5
+key f
+sequence entry 5
+
+# A file that changes and then goes missing.
+sequence drop end /tmp/tape-seq-bounce.wav
+sequence waitloaded
+sequence handle 16 trimEnd -40
+sequence entry 16
+sequence testfile write /tmp/tape-seq-bounce.wav 6
+sequence checkfiles
+sequence entry 16 changed, shorter than the end trim
+snapshot /tmp/tape-seq-changed.png
+sequence testfile move /tmp/tape-seq-bounce.wav /tmp/tape-seq-bounce-moved.wav
+sequence checkfiles
+sequence entry 16 missing
+snapshot /tmp/tape-seq-missing.png
+sequence replace 16 /tmp/tape-seq-bounce-moved.wav
+sequence entry 16 replaced: title, trims, fades, gap and note kept
+
+# Reopen: everything comes back.
+sequence sides
+sequence reopen
+sequence sides
+snapshot /tmp/tape-seq-reopened.png
+quit

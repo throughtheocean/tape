@@ -27,26 +27,48 @@ public struct TapePackage: Sendable, Equatable {
         return package
     }
 
-    public func load() throws -> ProjectFile {
+    /// The document, and whether it is newer than this build knows. A newer one can be looked at but must not be saved
+    /// over (`save` refuses it too). One this build cannot read at all throws.
+    public func open() throws -> (file: ProjectFile, newer: NewerDocument?) {
         let data = try Data(contentsOf: projectURL)
-        let file = try JSONDecoder().decode(ProjectFile.self, from: data)
-        guard file.version <= ProjectFile.currentVersion else {
-            throw CocoaError(.fileReadCorruptFile, userInfo: [
-                NSLocalizedDescriptionKey: "This document was saved by a newer version of Tape (format \(file.version)).",
-            ])
+        let version = (try? JSONDecoder().decode(VersionOnly.self, from: data))?.version ?? 0
+        let file: ProjectFile
+        do {
+            file = try JSONDecoder().decode(ProjectFile.self, from: data)
+        } catch where version > ProjectFile.latestVersion {
+            throw NewerDocument(version: version, unknownFields: [])
         }
+        return (file, Self.newer(data))
+    }
+
+    /// The document if this build knows it completely; a newer one throws `NewerDocument`.
+    public func load() throws -> ProjectFile {
+        let (file, newer) = try open()
+        if let newer { throw newer }
         return file
     }
 
-    /// Atomic write, so a crash mid-save leaves the previous version intact. Always writes the current format.
+    /// Atomic write, so a crash mid-save leaves the previous version intact. Writes the oldest format that holds the
+    /// document. Refuses (throws `NewerDocument`) when the file on disk is newer than this build knows, also when
+    /// another build wrote it after it was opened here.
     public func save(_ file: ProjectFile) throws {
         try ensureDirectories()
+        if let existing = try? Data(contentsOf: projectURL), let newer = Self.newer(existing) { throw newer }
         var file = file
-        file.version = ProjectFile.currentVersion
+        file.version = ProjectFile.version(for: file)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(file)
         try data.write(to: projectURL, options: .atomic)
+    }
+
+    private struct VersionOnly: Decodable { var version: Int }
+
+    static func newer(_ data: Data) -> NewerDocument? {
+        let version = (try? JSONDecoder().decode(VersionOnly.self, from: data))?.version ?? 0
+        let unknown = ProjectFile.unknownFields(in: data)
+        guard version > ProjectFile.latestVersion || !unknown.isEmpty else { return nil }
+        return NewerDocument(version: version, unknownFields: unknown)
     }
 
     public func ensureDirectories() throws {
@@ -75,7 +97,7 @@ public struct TapePackage: Sendable, Equatable {
         }
     }
 
-    static func resolveBookmark(_ data: Data) -> URL? {
+    public static func resolveBookmark(_ data: Data) -> URL? {
         var stale = false
         if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
             _ = url.startAccessingSecurityScopedResource()

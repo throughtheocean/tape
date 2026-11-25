@@ -1,0 +1,36 @@
+# Sequence, step 4: Export Pre-master. Untrimmed tracks come out with their source's exact data; four sides make four
+# side files as long as their headers; the reference lists every source path; a side with mixed formats is not written.
+# Media: python3 scripts/selftest/make-sequence-media.py. Writes into /tmp/tape-premaster-test (emptied by the script
+# only through new numbered folders; delete it by hand to start over).
+wait 1
+key cmd+shift+r
+sequence drop end /tmp/tape-seq-01.wav /tmp/tape-seq-02.wav /tmp/tape-seq-03.wav /tmp/tape-seq-04.wav /tmp/tape-seq-06.wav /tmp/tape-seq-07.wav /tmp/tape-seq-08.wav /tmp/tape-seq-10.wav
+sequence waitloaded
+sequence mute
+# Four sides of two tracks: breaks after rows 2, 5 and 8.
+sequence click 2
+key b
+sequence click 5
+key b
+sequence click 8
+key b
+sequence sides
+# One trimmed and faded track (B1), the rest untouched.
+sequence click 4
+key f
+sequence handle 4 trimStart 30
+sequence entry 4
+sequence measured
+
+sequence premaster /tmp/tape-premaster-test tracks sides snapshot
+sequence samedata /tmp/tape-premaster-test/LATEST/tracks/A1-tape-seq-01-premaster.wav /tmp/tape-seq-01.wav
+
+# Again into the same folder: a new number, nothing overwritten; plain numbers and gaps as silence this time.
+sequence premaster /tmp/tape-premaster-test tracks plain silence
+
+# A side whose tracks differ in format is not written and names its tracks; the rest goes out.
+sequence drop 2 /tmp/tape-seq-09.wav
+sequence waitloaded
+sequence sides
+sequence premaster /tmp/tape-premaster-test tracks sides snapshot
+quit

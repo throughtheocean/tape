@@ -129,9 +129,18 @@ extension EditorController {
 
     /// Whether a click in the timeline moves the playhead in the current view (Option-click always does).
     var clickLocates: Bool {
-        get { multitrack ? AppSettings.shared.clickLocatesMulti : AppSettings.shared.clickLocatesSingle }
+        get {
+            compare ? AppSettings.shared.clickLocatesCompare
+                : multitrack ? AppSettings.shared.clickLocatesMulti : AppSettings.shared.clickLocatesSingle
+        }
         set {
-            if multitrack { AppSettings.shared.clickLocatesMulti = newValue } else { AppSettings.shared.clickLocatesSingle = newValue }
+            if compare {
+                AppSettings.shared.clickLocatesCompare = newValue
+            } else if multitrack {
+                AppSettings.shared.clickLocatesMulti = newValue
+            } else {
+                AppSettings.shared.clickLocatesSingle = newValue
+            }
         }
     }
 

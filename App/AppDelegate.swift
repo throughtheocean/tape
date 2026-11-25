@@ -105,6 +105,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rememberOpenDocuments()
     }
 
+    #if DEBUG
+    /// Self-test: saves, closes the window without discarding the package, and opens the package again.
+    func reopen(_ controller: MainWindowController) throws -> MainWindowController {
+        let url = controller.tapeDocument.package.url
+        controller.editor.playback.shutdown()
+        controller.tapeDocument.saveNow()
+        controller.tapeDocument.flushSaves()
+        controllers.removeAll { $0 === controller }
+        controller.window?.orderOut(nil)
+        return show(try TapeDocument(package: TapePackage(url: url)))
+    }
+    #endif
+
     /// A self-test run neither restores nor remembers open documents. Release builds have no self-test.
     private var isScripted: Bool {
         #if DEBUG

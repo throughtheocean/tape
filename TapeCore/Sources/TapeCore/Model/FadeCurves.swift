@@ -55,6 +55,15 @@ public enum FadeCurves {
         return table[i] + (table[i + 1] - table[i]) * f
     }
 
+    /// The same curve and blend as `value`, from the exact curve in double precision instead of the table. Used where
+    /// samples are written for keeps (the pre-master export); the two differ by less than the table's resolution.
+    public static func exactValue(_ fade: Fade, at x: Double) -> Double {
+        let x = min(max(x, 0), 1)
+        let a = analytic(fade.shape, x)
+        guard fade.blend > 0, let next = fade.shape.next else { return a }
+        return a + (analytic(next, x) - a) * min(fade.blend, 1)
+    }
+
     /// Gain of a fade-in at normalised time `x` (0 start, 1 end).
     public static func value(_ fade: Fade, at x: Double) -> Float {
         tables.withUnsafeBufferPointer { buf in

@@ -1285,3 +1285,351 @@ First run, 0.10.0, exit 0:
 - Output: `dist/Tape-0.10.0.zip`, `dist/Tape-0.10.0.dmg`.
 
 Open: the check on a second Mac (no Gatekeeper dialog, microphone prompt on the first recording).
+
+## Version compare (Maik's request)
+
+"A third mode next to single and multitrack ... four tracks of almost identical version where I can quickly jump between and they are all playing simultaneously."
+
+- **Compare view**: a third segment, Single · Multi · Compare, in the transport, and View > Version Compare (**Shift Command C**). The timeline gives way to four squares, A to D, with the loudness column still on the right. Each square shows its letter, the file name, the length (and the track gain when not 0 dB), the waveform over the whole session with the playhead, and its key. The version you hear has an accent outline, an accent waveform and a speaker symbol while playing. A bar under the squares shows the position; click or drag it to move the playhead.
+- **Loading**: drop files on a square to put a version there; several files fill that square and the following ones. Dropped between the squares or elsewhere in the window they fill from the first empty square (A when all four are taken). A drop on a full square replaces that version. One undo step ("Load 4 Versions", "Load x into B"). The first version loaded is heard.
+- **Switching**: click a square, press **1** to **4** (View > Hear Version A to D), or Up and Down. Playback keeps running; Option click in a waveform switches and moves the playhead there.
+- **The versions are the first four tracks** of the session: each file goes alone onto its track at 0, the track takes the file's name. So the multitrack view shows the same four tracks, where gain matching and nudging a version that starts a little early or late work as usual, and Compare comes back with the same version heard. Each version plays with its own track gain and pan and the master; mute and solo do not apply, as with Only. Loop and an I/O range work as in the other views.
+- **Edits are off in Compare**: Split, Cut Out, Blade, Delete, Duplicate, fades, nudge, Select All, the tools, Process, Only, Magnetic and Click Moves Playhead are disabled there, since the squares do not show regions.
+
+### How it plays
+
+The engine renders ahead into a ring of 512 frame chunks, about 64 ms at 48 kHz. Isolating the chosen track the way Only does would be heard only once that buffered audio has played out. Instead the edit list carries the four tracks as `compareTracks`, and the producer renders every version of each chunk, each isolated, into its own lane of the same ring slot. The render callback copies the lane `PlaybackEngine.compareLane` names. On a switch it crossfades linearly over 10 ms between the two lanes at the same timeline frames, so the new version is heard from the next audio callback, and no time is lost or repeated. Meters and the loudness meter read the lane that is heard; each lane keeps its own K-weighting state, so the reading does not jump. Normal playback uses lane 0 only, unchanged. Rendering four versions instead of one mix costs about what a four track mix does.
+
+### Tests
+
+`CompareTests` (5, through the real engine in manual rendering): every lane equals its version rendered isolated, including its track gain; a switch while playing is an exact 10 ms linear crossfade from the old to the new version at the same frames; rapid switches land on the last one asked for; a lane chosen while stopped starts without a fade; without compare tracks the plain mix plays. TapeCore: 142 tests, 5 skipped. One test fails, `testVersionOneDocumentsPlayAsInM5AndSaveAsVersionTwo`, with the same 4 differences on the commit before this change (checked by stashing), so it is not from this work; it compares against renders stored by M5.
+
+`PerformanceTests` did not compile any more with this Xcode ("unable to type-check this expression in reasonable time"); the sine generator closure now has explicit types. Same values.
+
+By hand, `scripts/selftest/version-compare.txt` (new harness command `versions`), four stereo 1 kHz sines at -12, -18, -24 and -30 dBFS, so the loudness meter tells which version is heard, output muted:
+
+- Four files dropped between the squares fill A to D, one undo step, A heard.
+- While playing on loop, momentary loudness: A -12.0, after a click on C -24.0, after key 2 -18.0, after Down -24.0, after key 4 -30.0. Playback ran on through every switch.
+- The bar at the middle put the playhead at 192000; Option click in A switched to A and moved the playhead.
+- Dropping the D file on B replaced B alone, undo brought B back. Blade and Delete are disabled.
+- Multitrack view shows the four tracks; back in Compare, C is still heard.
+- Snapshots `/tmp/tape-compare-empty.png` and `/tmp/tape-compare-playing.png` checked.
+
+`m10a-only-drop-overlap` runs as before (Only isolates track 1 at -5.99 LUFS).
+
+Not tested by hand: a real Finder drag onto a square (the drop highlight), and how the switch sounds on real music; the crossfade is tested sample by sample.
+
+### Scrubbing without clicks
+
+Maik: scrubbing in the timeline while playing clicked. Each locate while playing started a new playback generation: the audio already rendered ahead was dropped and the new position started at full level, a hard step in the waveform, and a drag did that on every mouse event (up to 120 times a second).
+
+- Engine: `play(from:speed:declick:)`. With `declick: true` while playing, the callback plays the next 5 ms (`declickSeconds`) of the old audio still in the ring fading out linearly, then the new position fading in over 5 ms. Without it, and from stopped, a play still starts on its first sample, so exact starts and every existing test are unchanged. The app passes it for every locate while playing (ruler, scrub bar, clicks, Home/End) and for shuttle speed changes.
+- Scrubbing (`EditorController.scrub(to:final:)`, used by the ruler and the compare bar): while playing, playback jumps at most every 50 ms; the playhead follows the mouse in between and the display tick catches playback up if the mouse rests. Mouse up jumps to the exact spot. Stopped, it locates on every event as before.
+
+`PlaybackTests`: a declicked jump is exactly 240 frames (5 ms at 48 kHz) of the old position fading out, 240 of the new one fading in, then the new position sample for sample; a declicked play from stopped starts without a fade. TapeCore: 144 tests, 5 skipped, only the known M5 test fails. `version-compare` (levels unchanged), `click-playhead`, `m10b-shuttle` and `m6-multitrack` run as before.
+
+Not tested by hand: how a fast scrub sounds on real music; it is now a 10 ms dip at most every 50 ms instead of a step on every mouse event.
+
+### Click in a square's waveform moves the playhead
+
+Maik: in the compare view the click-moves-playhead button (arrow with circle, `P`) should work too, for the waveforms; the header with the letter and name keeps only switching. The button and menu item are enabled in this view and have their own remembered setting, `clickLocatesCompare`, on by default. On, a click in a waveform switches to that version and moves the playhead there, and a drag scrubs (throttled and declicked like the bar). The header only switches. Off, a waveform click only switches; Option-click always moves the playhead. An empty square never moves it.
+
+`version-compare.txt` (new harness command `versions wave <slot> <fraction>`, setting `clickcompare`): off, a click at a quarter of B switched to B and left the playhead at 192000; after `P`, a click at a quarter of C switched to C and put it at 96000; a click on D's header switched to D and left it at 96000; three quarters of A gave A and 288000. Levels and the rest of the script are as before; `click-playhead` runs as before.
+
+## Sequence, step 1: mode and playback (Maik's spec)
+
+"A fourth mode ... to sequence records." Step 1: the mode, the sequence as a saved document, the list with add, reorder and remove, playback in order with the default gap, next and previous transition.
+
+- **Sequence view**: a fourth segment, Single · Multi · Compare · Sequence, and View > Sequence (**Shift Command R**). The timeline gives way to a list with a header (#, Title, Waveform, Length, Gap, Loudness, True Peak) and a footer with the number of tracks and the total length with gaps. A row: number, title, the export file name under it (small, grey, live from the default pattern), the whole track's waveform (what a trim leaves out is dimmed; nothing is trimmed yet), the length, and the gap on the line to the next row. The playing row has an accent number and waveform with the playhead. Loudness and true peak stay empty until step 3.
+- **Adding**: drop files anywhere in the window (an insertion line shows where they land in the list) or Command I (Add Files in this view). Every format Tape opens; a `.tape` package dropped opens in its own window. The same file may be added twice. One undo step ("Add 12 Files").
+- **Selecting and moving**: click, Command click, Shift click; Up and Down, Shift Up and Down extend; Command A, Esc. Drag rows (an insertion line, the list scrolls at the edges) or Option Up and Down (Sequence menu: Move Up, Move Down). Delete removes and selects the next row. Each an undo step.
+- **Playback**: Space plays the sequence: each track, its gap of silence, the next. A track at another rate than most is converted for listening (the transport shows the playback rate, "48 kHz Sequence"). Right and Left (Sequence menu: Next, Previous Transition) jump to 10 s before a track's end and play through the gap; Left pressed again within 2 s goes one further back. The 10 s is an app setting, Transition pre-roll in the Inspector (3 to 30 s). A click in a waveform plays from there, a drag scrubs. J K L, Home, End and loop work as elsewhere; loop with rows selected spans those rows.
+- **Own playhead**: the Sequence view keeps its own playhead; switching views swaps them, both are saved with the window.
+- **Saved**: the sequence lives in the `.tape` document (`document.sequence`, file version 3 only when there is one; see `datenmodell.md`). Sequence edits do not count as unexported timeline changes for the quit question.
+- **Off in this view**: the timeline edits, range keys, Record, zoom, Export (until step 4), Only, Magnetic, the track picker and Click Moves Playhead.
+- **Reused, not rebuilt**: playback is an `EditList` of regions through `EditListRenderer` and `PlaybackEngine`, the code that plays the magnetic timeline; files at another rate go through the same resampling and peak cache (keyed by path, size and modification date); the waveform comes from the same `PeakPyramid`; meters and the loudness meter read what plays.
+- Export names: an empty token now takes one separator along, so without an artist the name is `01-Title-premaster`, not `01--Title-premaster`.
+
+### Tests
+
+`SequenceTests` (13): layout with gaps and none after the last track; trims, fades and a 44.1 kHz file scaled to 48 kHz; an end trim past the file clamped; the playback rate is the most common one; **one key steps through all eleven transitions of twelve tracks**, each 10 s before a track's end, none after the last; a track shorter than the pre-roll starts its transition at its start; moves across a side break, a block at the top stays, move to an index, remove, insert; the same file twice; numbering plain and by side (A1, B1); export names; saved as version 3 with breaks, trims, fades, gap, note, target and the view's playhead, and version 2 again without a sequence; a real file read with rate, depth, channels and stamp; three real files (one 44.1 kHz, one mono) loaded like the app does: the renderer plays track 1 sample for sample, silent gaps, the converted track, the mono track on both sides, and the engine in manual rendering equals the renderer across a transition. TapeCore: 157 tests, 5 skipped, only the known M5 test fails (it fails on a clean HEAD as well).
+
+By hand, `scripts/selftest/sequence-step1.txt` (new harness command `sequence`; media: `python3 scripts/selftest/make-sequence-media.py`, twelve sines, track n at -(8 + 2n) dBFS and 13 + n s long, 05 at 44.1 kHz, 09 mono 16-bit), output muted:
+
+- Twelve files dropped: rows 01 to 12, rate 48000, total 4:16 with gaps, slot 5 (44.1 kHz) 18.000 s.
+- Option Up twice moved 12 to row 10, two undos put it back; Up, Up, Shift Up selected 09 and 10, Option Down moved both after 11; a mouse drag moved 01 to before 04; a drop before row 2 added 05 a second time; Delete removed it and selected the next row; Command A, Esc.
+- Home, then Right eleven times: 4.0, ... 193.0, 219.0 s, each 10 s before a track end; a twelfth Right stayed; Left back to 193.0, two more to 144.0.
+- Pre-roll 3 s, Right from the start: momentary loudness -10.7 in track 01, the playhead in the gap at 15.2 s, then -12.7 in track 02 at 17.9 s (a 400 to 444 Hz sine reads 0.7 dB under its level through the K-weighting).
+- A click in the middle of 07's waveform played from 122.1 s at -22.7.
+- Back to Single and to Sequence: each view kept its playhead.
+- Snapshots `/tmp/tape-seq-empty.png`, `/tmp/tape-seq-twelve.png`, `/tmp/tape-seq-playing.png`.
+
+`version-compare`, `click-playhead` and `m3-edit` run as before (their media had to be made again in /tmp).
+
+Not tested by hand: a real Finder drag onto the list, and a real mouse drag of rows (both go through the same code the harness calls).
+
+
+## Sequence, steps 2 to 4: sides and editing, measurements and checks, Export Pre-master (Maik's spec)
+
+All three steps are in. Each has a self-test script; media for all of them: `python3 scripts/selftest/make-sequence-media.py` (besides the twelve sines it now writes `/tmp/tape-seq-clip.wav`, -3 dBFS with six samples at full scale at 4 s, faded out into silence, and `/tmp/tape-seq-cut.wav`, -12 dBFS that stops at full level). Run a script with `scripts/selftest.sh scripts/selftest/sequence-stepN.txt 180`; the log is printed and kept in `/tmp/tape-selftest.log`.
+
+### Step 2: sides and editing
+
+- **Sides**: B (Sequence > Insert Side Break, reusing the Blade Tool key, which does nothing in this view otherwise) inserts a break after the selected track or removes the one there. Headers "Side A 0:49 of 20:00, 3 tracks": tracks plus the gaps between them, not the gap after the last. Over the target the header turns orange with "0:23 over target", a warning only. The target is per sequence in the Inspector (33 rpm 20:00, 45 rpm 13:00, free; minutes editable). Tracks drag across breaks; numbers and export names follow.
+- **Rows**: double-click or Return edits the title, Tab and Shift Tab go on to the next or previous one, Esc cancels; the export name under it follows each keystroke. A selected row shows the timeline's white trim and fade squares; drag the edges to trim, the corners to fade, Option for the shape (the same `FadeCurves` and shape steps as the timeline). S and E zoom the row's waveform to its first or last 15 s (a badge says which; again returns to the whole track). F sets the default fades, Option Command F opens the existing Fades dialog. The gap is a pill between rows: drag it up or down (0.1 s steps), double-click or G to type it.
+- **Files**: a changed file shows "File changed, now 6:00" in orange with its new length, is measured again, and the row says when the end trim lies past the new end; the note goes once the track has been played to its end (as you chose). A missing file shows red with a Locate… button. Replace File… (Shift Command I, also in the row's context menu and the Inspector) keeps title, trims, fades, gap and note.
+- **Inspector** in Sequence: artist, album, gap for new tracks, side target, Match Loudness; the selected track's title, note, gap, trims and fades (ms, shape); its file (status, format, path, Replace or Locate, Show in Finder); its measurements.
+
+How to check: `sequence-step2.txt`. Twelve tracks with three breaks show sides A 0:49, B 0:58, C 1:07, D 1:16; after dragging track 1 to the end of side C: A 0:33, C 1:23, the track now "C4". With a 1:00 free target, C and D are orange. B removes and restores a break, undo works. A typed title updates the export name live. Handle drags trim and fade, Option sets the S-curve. Gaps reach 4.0 s by dragging and 4.5 s by typing. F gives 441-frame fades on a 44.1 kHz file (10 ms at its own rate). A bounce rewritten shorter reads "changed, now 288000 frames", end trim past the end; moved away it reads missing; Replace keeps everything. Closing and reopening the document brings back the same sequence (compared field by field). Snapshots `/tmp/tape-seq-sides.png`, `-dragged`, `-zoom-start`, `-zoom-end`, `-changed`, `-missing`, `-reopened`.
+
+### Step 3: measurements, checks, Match Loudness
+
+- Each track is measured in the background, one at a time, on what an export writes (trimmed, faded, own rate): LUFS and true peak with the meter's own `Loudness` code, sample peak, length, rate, depth, channels. The footer shows "Measuring 3 of 12". Results are cached in the package (`peaks/sequence-measurements.json`) by file version, played range and fades, so only an edit that changes the audio measures again.
+- The row shows LUFS and dBTP (true peak above 0 in orange), sample peak (orange when clipping), the format, and orange warnings under the title: clipping (3 or more frames in a row at full scale, counted per place), true peak above 0 dBTP, abrupt start or end without a fade (first or last sample above -40 dBFS), cut tail (the last 10 ms still above -60 dBFS, no fade out), mixed rates or depths, side over target, file changed since last played. Nothing is ever fixed. Only a missing file blocks (the export).
+- Match Loudness (M, also in the Inspector): louder tracks are turned down to the quietest, never up; the footer shows the blue label "MATCH LOUDNESS ON · listening only, numbers and export unchanged" and each row "heard -12.0 dB". It is a gain in playback only.
+
+How to check: `sequence-step3.txt`. The clip file is flagged with 1 clipping place and +1.3 dBTP, nothing else; the cut file with an abrupt end and a cut tail. With Match Loudness on, every number in the list is the same and "heard" shows -12.0, -18.9, -10.0 and 0 dB; playing track 01 the meter reads -22.7 LUFS with it and -10.7 without. A default fade on the cut track clears its two warnings, and trimming the clip track before 4 s clears its clipping: the checks follow the trimmed and faded result. Snapshots `/tmp/tape-seq-checks.png`, `/tmp/tape-seq-match.png`.
+
+### Step 4: Export Pre-master
+
+- Command E in Sequence (File > Export Pre-master…). The sheet: Tracks and Sides (Sides only with breaks), numbering by side or plain, gaps only in the tracklist (default) or as silence at the end of each track, name patterns with Number, Artist, Album, Title and Side (the existing token field), the destination, the full file list with the folder that will be created (duplicates red, a side that will not be written orange), the checks, progress and Cancel. It remembers its settings; Return starts, Esc cancels or stops a running export.
+- Audio: WAV at each source's rate, depth and channels, nothing else applied. Untouched samples are bit-identical; fades are computed in double precision. A side whose tracks differ in format is not written and the sheet names its tracks with their formats.
+- Folder: `YYMMDD-album-premaster-NN/` (next free NN) with `YYMMDD-album-reference-NN.txt` and `artist-album-premaster/{tracklist.txt, tracks/, sides/}`. Everything is written under temporary names in a hidden folder and renamed at the end; cancel or failure removes it. Runs in the background.
+- `tracklist.txt`: the headline, artist, album, date, one aligned table per side (number, title, file, length, gap after, start within the side, format, sample peak, true peak, loudness, note), side totals, the side files. The reference: export time, Tape version, the document's path, then per file its source path, size, modification date, format, trims as time and samples, length, fades, gap and note.
+
+How to check: `sequence-step4.txt`, writing into `/tmp/tape-premaster-test`. Eight tracks on four sides, one trimmed and faded. The log shows: the untrimmed A1 has the same data chunk as its source byte for byte ("IDENTICAL", 4032000 bytes); each of the four side files has exactly the frames of its plan and of its header in the list ("match", including side B at 34.647 s after the trim); the reference lists 8 of 8 source paths. A second export goes to `-02` (plain numbers, gaps as silence: each track 2 s longer but the last), a third, after adding the mono 16-bit file to side A, writes sides B to D and leaves A out, naming its three tracks. Picture of the sheet: `/tmp/tape-premaster-sheet.png`.
+
+### Tests
+
+`SequenceStepTests` (15, TapeCore): four sides and their lengths, a drag from A to C, saved and reopened; side break toggle; trim and fade limits; Replace keeps everything; changed and missing files; clipped and cut tail flagged with nothing changed; measurement of the trimmed result; Match Loudness gains; **untouched samples bit-identical** at 24-bit stereo, 16-bit mono and stereo, 32-bit and 8-bit, and inside a trimmed and faded track; four side files with the right lengths; reference paths, tracklist, the next folder number, no leftovers; cancel leaves nothing; a mixed-format side not written; duplicates and missing files block; unsafe names replaced. TapeCore: 172 tests, 5 skipped, only the known M5 test fails (as on a clean HEAD). `sequence-step1.txt` still passes with the new rows.
+
+### Deviations and findings
+
+- **Replace File is Shift Command I**, not Option Command I as in the table we agreed: Option Command I is already Hide Inspector.
+- **B, F, Option Command F and Command E** are the existing Blade Tool, Default Fades, Fades and Export items; in Sequence they act on the sequence (side break, sequence fades, Export Pre-master) and keep their names elsewhere.
+- **"Can't switch back"**: switching back works; Single was just empty because a document made in Sequence has no timeline. An empty timeline now says "This document's 12 tracks are in its sequence, not on the timeline. Sequence (Shift Command R) shows them. Files dropped here start a timeline next to it."
+- The cut-tail check looks at the last 10 ms (first version: 50 ms), so a short fade-out already in the file does not read as cut. Measurements carry a version; older ones are measured again.
+- Self-test harness: macOS has an Emoji & Symbols item on Fn E; the harness key matcher now compares the Fn flag too.
+
+### Known limits
+
+- A 64-bit float source is written as 64-bit float but read through 32-bit float (AVAudioFile), so it is not bit-identical; integer sources up to 32-bit and 32-bit float are.
+- With gaps as silence, every track but the sequence's last gets its gap, also the last track of a side (it is the sequence's gap there too).
+- Match Loudness is not saved with the document.
+- Once, right after making the media again, a run reported track 01 without its abrupt-end warning; four runs since agree. If you see a warning come and go on an unchanged file, tell me.
+- Not tested by hand: a real Finder drag, real mouse drags of rows and handles (the harness sends the same events to the same code), and an export onto a slow or full disk.
+
+## Master and pre-master per track, step 1: model, alignment, switch (Maik's spec)
+
+Each row has its master (the file it had) and can have a pre-master. Title, trims, fades, gap and note stay with the row and apply to both. The switch **Master | Pre-master** in the toolbar, key **V** (Sequence › Play Pre-masters), sets what the whole sequence plays and shows.
+
+### What was built
+
+- **Model.** `SequenceEntry.premaster` (file, offset in seconds, confidence, set by hand, the two file versions it was found for), `view.sequenceVersion` for the switch. Documents without pre-masters are written as before; older ones open unchanged. Details in `docs/datenmodell.md`, "Master and pre-master".
+- **Range from the master.** The master's first and last sample define the pre-master's range through the offset (`SequenceTake.premaster`), so the pre-master's longer head and tail are left out of playback and of the export to come. The row's trims narrow it for both. Where the pre-master does not reach, the row says so with the amount. That is the add-on's first point, already in place.
+- **Alignment.** `PremasterAlignment.find` runs in the background when a pre-master is set, or when either file changes or moves. It correlates loudness envelopes for the coarse position over ±60 s, then refines on a 0.1 ms grid. Nothing is shifted, stretched or resampled. A match under 0.5 shows "Not aligned" in orange and its offset is not used. An offset set by hand is kept (the hand tool is step 2). Replacing the master clears the hand flag, so the pair is matched again.
+- **Switch.** Both versions play at once as two lanes of one edit list (the version-compare mechanism). V changes the lane heard, with the 10 ms crossfade and without stopping, so the playhead stays on the same sample. A row without an aligned pre-master puts its master in both lanes and says "Plays master: no pre-master" (or "…not aligned") in orange. The switch is saved with the document.
+- **Rows.** The "M P" or "M" badge under the number (the heard one is lit), "pre-master +2.352 s" on the status line, and "Aligning pre-master…", "Not aligned", "Pre-master missing" with Locate…, or "Pre-master changed". Waveform, format, loudness, true peak, checks and the inspector's numbers follow the switch. The pre-master waveform is tinted blue. In the zoomed start and end views the other version is an outline behind it.
+- **Adding.** One file dropped onto the middle of a row highlights the row and asks *Set as Pre-master* or *Replace Master*. Dropping between rows, or several files, adds tracks as before. Sequence menu and row menu: Set/Replace/Locate Pre-master…, Remove Pre-master (one undo step), and Replace File… (Shift Command I) acts on the version the switch shows. The inspector has a Pre-master section with file, offset, match, coverage warnings, Replace and Remove.
+- **Measurements and Match Loudness.** Each version is measured and cached on its own. Match Loudness takes the quietest of all versions as its reference, so both positions of the switch play at the same level.
+
+### Tests
+
+- `PremasterTests` (7, TapeCore):
+  - six pairs, including a 96 kHz and a 44.1 kHz pre-master and a negative offset: error at most 0.008 ms, confidence 1.0;
+  - an unrelated file: confidence 0.00;
+  - Codable round trip, and a weak match not used;
+  - take ranges and coverage texts, and a fade only partly applied;
+  - both lanes rendered at three places: no lag.
+- TapeCore: 179 tests, 5 skipped. Only the known M5 test fails.
+- **Self-test** `scripts/selftest/sequence-premaster-step1.txt`, media from `python3 scripts/selftest/make-premaster-media.py`:
+  - Media: six pairs in `/tmp/tape-pre` with 0 to 3 s of random silence at head and tail. Each master is 3 dB louder into a -1 dBFS ceiling and cut 0.05 to 0.6 s tighter. The true offsets are in `truth.json`.
+  - Alignment: **6 of 6 within 1 ms, worst 0.005 ms**, about 2 s for all six. The same holds after reopening.
+  - Switching while playing: playback goes on, the engine changes lanes, and the two lanes are **0.000 ms apart** where the playhead is (r 1.000; 0.993 for the 44.1 kHz pre-master, which is resampled for listening).
+  - Coverage (pair 07): a pre-master that starts 0.20 s late and ends 0.45 s early aligns at -0.20000 s and warns "Pre-master starts 0.20 s after the trim start" / "…ends 0.45 s before the trim end". With fades on the row it adds ", fade in not applied".
+  - An unrelated file on the same row: match 0.12, "Not aligned", and the row plays its master with the switch on Pre-master.
+  - Remove Pre-master and Undo; the switch and offsets survive a reopen.
+  - Pictures: `/tmp/tape-pre-master.png`, `/tmp/tape-pre-premaster.png`, `/tmp/tape-pre-zoom.png`, `/tmp/tape-pre-notaligned.png`.
+
+### Decisions and findings
+
+- **Key V.** Plain V was free. The menu item is "Play Pre-masters" with a check mark.
+- **Playback pads, the export won't.** Where the pre-master does not reach the trim, playback is silent there so every track keeps its place in time. The export (step 3) leaves it out, as the spec says.
+- **A fade partly outside the pre-master** is applied where the file exists and the warning says "only partly applied". Wholly outside, "not applied".
+- **The format check** on Pre-master reports the pre-masters' own rates (here 44.1, 48 and 96 kHz). That is true of what would be exported, so it stays.
+- **No new file version** for documents with pre-masters: the sequence is not released yet, and the field is only written when a row has one.
+- **Measurement of a pre-master that does not reach** covers only what exists (07: 11.350 s against the master's 12 s).
+
+### Known limits
+
+- Align by hand and Add Pre-masters… are step 2. Until then an offset can only be found automatically. A "Not aligned" row can be fixed only with another file.
+- Not tested by hand: a real Finder drop onto a row, and listening to the switch on speakers. The harness checks the lanes sample-accurately but does not listen.
+
+## Master and pre-master per track, step 2: Add Pre-masters…, Align Pre-master… (Maik's spec)
+
+### Before step 2: three answers
+
+- **Document version.** Documents with a pre-master, or with the switch on Pre-master, are now **format 4**. Without them a document stays 3 (sequence) or 2, so older builds still open what they understand. From this build on:
+  - A build that opens a document of a newer format, or one holding a field it doesn't know, says so: an alert once, and "(not saved: newer document)" in the title. It never saves over it.
+  - The check compares the file's key paths with what this build would write back, so a dropped field is caught even without a version bump.
+  - `save` checks the file on disk again before every write, so a newer build on another Mac saving meanwhile is caught too.
+  - Tests: format 3 and 4 by content; an unknown field (also one nested in a pre-master) and format 5 are detected, and `load`/`save` refuse with the file byte-unchanged.
+  - A scan of the 9 real documents on this Mac (`TAPE_SCAN=1`): all format 2 or 3, no unknown fields.
+  - Older builds (before this one) don't have this guard. A pre-step-1 build opening a format-4 document would still drop the pre-masters on save. Only builds from now on are safe; worth updating all three Macs.
+- **`testVersionOneDocumentsPlayAsInM5AndSaveAsVersionTwo`.**
+  - What it checks: three version-1 documents saved by M5 (stereo, mono, mixed) open as one track, play sample-identical to the renders M5 made of them, and save as the current version with nothing lost.
+  - Why it failed: the samples differ by at most 1e-7 (under one 24-bit step), and only where two faded regions overlap. There the second region is added with a multiply-add (`vDSP_vma`), whose last-bit rounding differs between builds. The same code passed at M10a (report, M10a). Built today, it fails at every commit back to the one that introduced the test, so the build environment changed (toolchain or system Accelerate), not the code. Which part changed exactly is not pinned down.
+  - Fix, not deleted: where one region plays, samples must still be identical (0 differences); in overlaps, within one 24-bit step. The saved-version check now uses the current version. It passes; TapeCore has no failing test any more.
+- **Changed files with a hand-set offset.**
+  - The offset is kept and keeps playing, and the row says **"File changed, check alignment"** in orange, with **Confirm** and **Align…** buttons (also in the inspector, the row menu, and Sequence › Confirm Alignment).
+  - The same applies when the file changed on disk and when you replaced either file.
+  - It clears on Confirm, a new offset set by hand, or Find Again.
+  - Files are now recognized by content (size, date, length, rate), not path, so a moved or located file is not a change.
+  - Step 3 will block export of a row in this state.
+
+### What was built
+
+- **Add Pre-masters…** (Sequence menu): files or a folder, then a pairing sheet.
+  - **Name rules.** Names pair first, ignoring "master", "premaster", "pre-master", "pre master", "pre_master", "mst" (whole words, any case) and what follows; then only letters and digits are compared. The longest shared name wins, and a name two files share pairs neither.
+  - **By sound.** Tracks left over are tried against the files left over ("matched by sound", the clearest first).
+  - **The sheet.** Each pair shows its offset and score, or "not aligned". Each track has a popup of all offered files, plus None, or No change for a row that has a pre-master. Unmatched files are listed below.
+  - **Applying.** Nothing changes until Add, and one undo takes it all back. A row with a hand-set offset keeps it with the new file and is marked for checking.
+- **Align Pre-master…** (menu, row menu, the row's Align… button, inspector):
+  - **Lanes.** Master above, pre-master below, at the same musical time, each scaled to its own peak in view.
+  - **Moving the pre-master.** Drag it; drag the master lane to scroll. Type the offset in ms, or use the ±1/±10 ms buttons, or ← → (1 ms) and Shift ← → (10 ms).
+  - **View.** Zoom from 30 s down to 20 ms (single samples), and Start/Middle/End.
+  - **Score and Find Again.** The automatic match and its score are shown with "(clear from 0.50)". Find Again replaces the offset only via "Use Found Offset".
+  - **Closing.** Cancel changes nothing. The button reads Done, Set Offset or Confirm, depending on what changed.
+- **Match score** in the row's tooltip (files, offset, found or set by hand, score and threshold), in Align Pre-master… and in the inspector ("Match score", or "Last found" for a hand-set offset).
+
+### Tests
+
+- **Hard test pairs** (`python3 scripts/selftest/make-premaster-album.py`, `/tmp/tape-album`):
+  - Twelve masters: 01–04 easy (gain into a hard ceiling); 05–12 hard: tilt EQ (±4–8 dB, first-order shelves, minimum phase), a slow compressor (3:1–5:1, 30 ms/400 ms), tanh soft clipping, then +4 dB into the -1 dBFS ceiling.
+  - Pre-masters at 48, 96 and 44.1 kHz; track 08's is called "Bounce final v7.wav"; "Demo idea 3.wav" is unrelated; track 09 is "Mastermind".
+  - No scipy here, so the EQ is applied in the frequency domain and the compressor works on 5 ms blocks.
+- **Scores**, each master against every file (`TAPE_ALBUM=1 swift test --filter testAlbum`):
+
+| Track | Chain | Own score | Error | Best wrong file |
+|---|---|---|---|---|
+| 01 | easy | 0.934 | 0.000 ms | 0.086 |
+| 02 | easy | 0.922 | 0.000 ms | 0.052 |
+| 03 | easy, pre 96 kHz | 0.937 | 0.005 ms | 0.040 |
+| 04 | easy | 0.963 | 0.000 ms | 0.149 |
+| 05 | hard | 0.978 | 0.063 ms | 0.098 |
+| 06 | hard, pre 44.1 kHz | 0.872 | 0.095 ms | 0.121 |
+| 07 | hard | 0.950 | 0.056 ms | 0.034 |
+| 08 | hard (misnamed) | 0.906 | 0.156 ms | 0.072 |
+| 09 | hard | 0.781 | 0.121 ms | 0.057 |
+| 10 | hard, pre 96 kHz | 0.825 | 0.079 ms | 0.040 |
+| 11 | hard | 0.849 | 0.074 ms | 0.057 |
+| 12 | hard | 0.904 | 0.068 ms | 0.094 |
+
+  - The unrelated file scores at most 0.054 against any master (0.010 against track 08, the only track it competed for). The threshold is 0.50: the weakest true pair is 0.78, the strongest wrong one 0.15. The hard chain costs about 0.1 in score and moves the offset by up to 0.16 ms (the EQ's phase), well inside 1 ms.
+- `PremasterTests`: the twelve album names pair as expected; "Mastermind" is not cut; two files for one name pair nothing; "01 Intro" does not take "01 Intro Reprise".
+- TapeCore: **183 tests, 0 failures**, 7 skipped (env-gated).
+- **Self-test** `scripts/selftest/sequence-premaster-step2.txt`:
+  - Pairing: 11 by name, 08 by sound (0.906; Demo idea 3 scored 0.010 against it), "Demo idea 3.wav" unmatched. Nothing applied while the sheet is open.
+  - After Add: **12 of 12 within 1 ms, worst 0.156 ms**, with no background re-alignment. One undo removes all twelve; redo brings them back.
+  - Align sheet: nudge ±1 and ±10 ms, a typed 1352.5 ms, and Cancel leave the row as found. A +2 ms nudge with OK gives "set by hand" ("Align Pre-master" undo), which **holds after reopening** (it then reads 2.063 ms from the truth, as set).
+  - Check state: rewriting the pre-master on disk gives "CHECK" with the offset kept, and Confirm clears it. Moving the file does not flag. Replacing it with another bounce flags again, the sheet's button reads Confirm, and Find Again plus Use Found Offset puts it back to found (0.063 ms).
+  - Pictures: `/tmp/tape-album-pairing-sheet.png`, `/tmp/tape-album-align-sheet.png`, `/tmp/tape-album-align-zoom-sheet.png`, `/tmp/tape-album-align-2ms-sheet.png`, `/tmp/tape-album-check.png`.
+
+### Known limits
+
+- Not tried by hand: dragging in the sheet with a real mouse, the key focus for ← → after typing in the offset field (Return gives focus back to the lanes), and the open panel with real folders.
+- The pairing sheet tries by sound only tracks without a name match, and only against files without one. A name match that doesn't align is shown "not aligned", not re-paired by sound. (Changed before step 3: every master is now scored against every file.)
+
+## Master and pre-master per track, step 3: Export Pre-master with pre-masters (Maik's spec)
+
+Tests ran on **Xcode 26.2 (17C52), macOS 15.8.2 (24H232), Swift 6.2.3 (swiftlang-6.2.3.3.21), arm64**.
+
+### Before step 3: four changes to Add Pre-masters…
+
+- **The wrong version of the right track.** New media: `python3 scripts/selftest/make-premaster-revisions.py` writes `/tmp/tape-revisions`. All three masters use the hard chain:
+  - "First Patch 09" has its own pre-master, plus revision 08 (hats twice as loud, bars 12–16 rewritten).
+  - "Second Light 05" has only revision 04 (bass ×1.8, bars 8–12 rewritten).
+  - "Long Way Home 03" is a master of a short edit (bars 16–24, 15.7 s, removed at master 0:31) against the long version.
+
+  Scores and where they line up (`TAPE_REVISIONS=1 swift test --filter testRevisions`; sections are 5 s of the master, correlation at the offset):
+
+| Master | Pre-master | Score | Offset error | Sections that differ |
+|---|---|---|---|---|
+| First Patch 09 | 09 (right) | 0.977 | 0.164 ms | none (all 0.96–0.99) |
+| First Patch 09 | 08 (older revision) | **0.938** | 0.164 ms | 0:25–0:30 (0.43; next one 0.72) |
+| Second Light 05 | 04 (older revision) | **0.833** | 0.070 ms | 0:20–0:25 (0.36) |
+| Long Way Home 03 | long version | **0.546** | 0.130 ms | 0:30–0:50 (0.44, 0.32, 0.31, 0.02) |
+
+  - As you expected, all three wrong versions score above the 0.50 threshold. The older revisions score almost as high as the right file, so the score alone can't tell them apart.
+  - They still line up to well under 1 ms where the music is the same: the changed bars barely move the coarse match.
+  - **Sections show it.** A section below 0.6 × the median section is "different". On the right file and all twelve album pairs no section is flagged; every wrong version is flagged where it was changed. The sheet shows "differs from the master at 0:25–0:30" in orange.
+  - The long version lines up exactly up to the edit and not after it. One constant offset can't follow an edit.
+- **Revision numbers.**
+  - The revision is the last plain number before the version word, but not the first word (that is the track number). "First Patch 09 Rev Sep26 Master" is revision 09; "Rev Sep26" is ignored.
+  - By name it pairs only with revision 09. With only 08 there, it is proposed as "different revision: 08 against 09" (orange).
+- **Several candidates.**
+  - When two or more files score clearly for one master, the row reads "2 candidates" and the popup lists every file with its score.
+  - It preselects a file only when exactly one of them matches name and revision (First Patch: 09 chosen, 08 listed at 0.938); otherwise none.
+  - A file that another master claims by exact name isn't offered by sound.
+- **Dates.** The master's and the chosen file's modification dates are shown in the sheet; there is no rule on them.
+- Self-test `scripts/selftest/sequence-premaster-revisions.txt`:
+  - First Patch: "2 candidates" with 09 chosen.
+  - Second Light: "different revision: 04 against 05" at 0.833, differs 0:20–0:25.
+  - Long Way Home: by name at 0.546, differs 0:30–0:50.
+  - Unmatched: rev 08 (best 0.938).
+  - Picture: `/tmp/tape-revisions-pairing-sheet.png`.
+
+### What was built
+
+- **What gets exported.**
+  - Without any pre-master in the sequence, the export is unchanged (same files, same reference).
+  - With one, every track's pre-master is written: the master's first-to-last sample, narrowed by the row's trims, placed through the offset, with the row's fades. Nothing is mixed, padded, resampled or gained.
+- **What blocks**, with the track named ("13 First Patch …: no pre-master; its master would end up among the pre-masters"):
+  - a track without a pre-master;
+  - a missing pre-master (with its path);
+  - not aligned (with its score);
+  - still aligning;
+  - "file changed, check alignment" (my decision, as planned);
+  - a missing master (its samples set the range).
+- **Checks** run on what is exported (the pre-masters' measurements, formats and sides). A pre-master that doesn't reach a trim edge is listed with the amount ("Pre-master ends 38.35 s before the trim end") and written as long as it is.
+- **Lengths.** The sheet shows each file's length, and the tracklist and side lengths come from the written range. tracklist.txt is otherwise unchanged.
+- **Reference.** Per track it lists:
+  - "Exported: the pre-master";
+  - the pre-master's and the master's path, size, date and format;
+  - "Offset: +2.17350 s, found (match score 0.93)" or "…, set by hand";
+  - the master's trimmed range, and the range in the pre-master in samples;
+  - any "Short:" line.
+- **"Looks limited."** There is no such check in Tape, so there was nothing to restrict to pre-masters.
+
+### Tests
+
+- TapeCore, `SequenceStepTests`:
+  - An untrimmed pre-master is byte-identical to its source from the offset on, and is never the master's data.
+  - A trimmed one with a fade out keeps every untouched sample, and the fade is applied.
+  - The reference lists both paths, "found (match score 0.90)" and "set by hand", and both ranges.
+  - The tracklist has the written length.
+  - A short pre-master is flagged with the amount; a row without one blocks ("02 Two: no pre-master"); a missing one blocks with its path and no master "file missing" check.
+  - Without pre-masters, the export runs as before.
+- TapeCore, `TAPE_ALBUM=1 testAlbumExport…`: the **hard and easy pairs** of `/tmp/tape-album`, with the offsets Tape found and every other track trimmed (0.5 s / 1 s) and faded (200 ms S-curve, 1.5 s). For all 12:
+  - outside the fades, the written file is identical to the pre-master;
+  - it is as long in time as the master's played part (worst 0.001 ms; 44.1 kHz can't be exact);
+  - it lines up with its master at the trim start within **0.011 ms** (worst: 06, hard, 44.1 kHz).
+- TapeCore: **189 tests, 0 failures**, 9 skipped (env-gated, run separately: album, revisions, scan, perf).
+- Self-test `scripts/selftest/sequence-premaster-step3.txt`, through the app:
+  - Masters only: as before.
+  - Then Add Pre-masters… on the album: 12 of 12 within 1 ms.
+  - Row 02 (easy) and 06 (hard, 44.1 kHz) trimmed with default fades, then exported. Every track is identical outside the fades, its length matches the master's played part (worst 0.003 ms), and its offset to the master is right within 0.011 ms, including the trimmed starts (02: −2.4076 s as expected).
+  - The reference lists 12 of 12 pre-master and master paths and 12 offsets.
+  - A 20 s pre-master set on row 12: flagged "Pre-master ends 38.35 s before the trim end", exported as 20.000 s.
+  - A 13th track without a pre-master: blocked, named.
+  - Picture: `/tmp/tape-premaster-sheet.png`.
+
+### Open, for you
+
+- **Should a row carry "differs" and block the export?** Right now "differs from the master" exists only in the pairing sheet. A wrong revision paired there and taken is exported without a word. The long version against the edit is worse: after 0:31 the export would write the long version's music, not the master's.
+  - My proposal: keep the differing sections on the row, show them like "check alignment", and block the export until confirmed. I haven't built it without your answer.
+
+### Known limits
+
+- Not aligned, aligning and missing pre-masters blocking were tested in TapeCore with the reason passed in, and through the app only for "no pre-master". The app's reasons come from the same row status the list shows.
+- Measurements of pre-masters not yet measured are made during the export, as for masters.

@@ -1,0 +1,73 @@
+# Version compare: four versions in four squares, all playing, one heard at a time.
+# Sources: 48 kHz stereo 1 kHz sines, A -12 dBFS 8 s, B -18 dBFS 8 s, C -24 dBFS 8 s, D -30 dBFS 6 s, as
+# /tmp/tape-va.wav to /tmp/tape-vd.wav. A sine at X dBFS on both channels reads X LUFS, so the loudness meter
+# tells which version is heard. The output is muted; the meters read what the engine plays.
+wait 1
+key cmd+shift+c
+versions log compare on, empty document
+snapshot /tmp/tape-compare-empty.png
+versions drop none /tmp/tape-va.wav /tmp/tape-vb.wav /tmp/tape-vc.wav /tmp/tape-vd.wav
+waitLoaded
+versions log four files dropped between the squares fill A to D, A heard
+
+versions mute
+key cmd+l
+key space
+wait 1
+loudness A heard
+versions click c
+wait 1
+loudness C heard after a click on C
+versions log after the click on C, still playing
+key 2
+wait 1
+loudness B heard after key 2
+key down
+wait 1
+loudness C heard after Down
+key 4
+wait 1
+loudness D heard after key 4
+versions log D heard
+snapshot /tmp/tape-compare-playing.png
+key space
+key cmd+l
+
+# The bar moves the playhead; an Option click in a square's waveform moves it too and switches.
+versions scrub 0.5
+versions log scrub to the middle: playhead 192000
+versions click a opt
+versions log option click in A: A heard, playhead in the middle of the waveform
+
+# Click Moves Playhead (P), its own setting in this view: on, a click in a waveform switches and moves the
+# playhead; the header only switches. Off, a waveform click only switches.
+set clickcompare off
+versions wave b 0.25
+versions log click off, waveform B at a quarter: B heard, playhead still 192000
+key p
+versions wave c 0.25
+versions log click on, waveform C at a quarter: C heard, playhead 96000
+versions click d
+versions log header of D: D heard, playhead still 96000
+versions wave a 0.75
+versions log waveform A at three quarters: A heard, playhead 288000
+
+# A drop on a square replaces that version alone, as one undo step.
+versions drop b /tmp/tape-vd.wav
+waitLoaded
+versions log B replaced by the D file, B heard
+key cmd+z
+versions log undo: B is the B file again
+menu Blade
+key delete
+
+# The other views show the same tracks; compare comes back with the same version heard.
+key 3
+key cmd+shift+m
+versions log multitrack view
+log multitrack view
+key cmd+shift+c
+versions log back in compare, C heard
+key cmd+shift+c
+versions log compare off: single view
+quit

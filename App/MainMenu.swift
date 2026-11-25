@@ -64,6 +64,13 @@ enum MainMenu {
         item(view, "Multitrack", #selector(MainWindowController.toggleMultitrack(_:)), "m", [.command, .shift])
         item(view, "Hear Only This Track", #selector(MainWindowController.toggleOnlyTrack(_:)), "s", [.option])
         view.addItem(.separator())
+        item(view, "Version Compare", #selector(MainWindowController.toggleCompare(_:)), "c", [.command, .shift])
+        for (slot, letter) in EditorController.compareLetters.enumerated() {
+            item(view, "Hear Version \(letter)", #selector(MainWindowController.hearCompareVersion(_:)), "\(slot + 1)", []).tag = slot
+        }
+        view.addItem(.separator())
+        item(view, "Sequence", #selector(MainWindowController.toggleSequence(_:)), "r", [.command, .shift])
+        view.addItem(.separator())
         item(view, "Snap to Zero Crossing", #selector(MainWindowController.toggleSnapToZero(_:)), "n", [])
         view.addItem(.separator())
         item(view, "Next Loudness Reading", #selector(MainWindowController.nextLoudnessReading(_:)), "")
@@ -91,6 +98,32 @@ enum MainMenu {
             i.representedObject = kind.rawValue
             if kind == .reverse || kind == .trimSilence { process.addItem(.separator()) }
         }
+
+        let sequence = submenu(main, "Sequence")
+        item(sequence, "Next Transition", #selector(MainWindowController.nextTransition(_:)), key(NSRightArrowFunctionKey), [])
+        item(sequence, "Previous Transition", #selector(MainWindowController.previousTransition(_:)), key(NSLeftArrowFunctionKey), [])
+        sequence.addItem(.separator())
+        item(sequence, "Move Up", #selector(MainWindowController.moveSequenceRowsUp(_:)), key(NSUpArrowFunctionKey), [.option])
+        item(sequence, "Move Down", #selector(MainWindowController.moveSequenceRowsDown(_:)), key(NSDownArrowFunctionKey), [.option])
+        item(sequence, "Extend Selection Up", #selector(MainWindowController.extendSequenceSelectionUp(_:)), key(NSUpArrowFunctionKey), [.shift])
+        item(sequence, "Extend Selection Down", #selector(MainWindowController.extendSequenceSelectionDown(_:)), key(NSDownArrowFunctionKey), [.shift])
+        sequence.addItem(.separator())
+        item(sequence, "Edit Title", #selector(MainWindowController.editSequenceTitle(_:)), "\r", [])
+        item(sequence, "Edit Gap", #selector(MainWindowController.editSequenceGap(_:)), "g", [])
+        item(sequence, "Zoom to Track Start", #selector(MainWindowController.zoomSequenceStart(_:)), "s", [])
+        item(sequence, "Zoom to Track End", #selector(MainWindowController.zoomSequenceEnd(_:)), "e", [])
+        sequence.addItem(.separator())
+        item(sequence, "Insert Side Break", #selector(MainWindowController.toggleSideBreak(_:)), "")
+        item(sequence, "Match Loudness", #selector(MainWindowController.toggleMatchLoudness(_:)), "m", [])
+        item(sequence, "Play Pre-masters", #selector(MainWindowController.toggleSequenceVersion(_:)), "v", [])
+        sequence.addItem(.separator())
+        item(sequence, "Replace File...", #selector(MainWindowController.replaceSequenceFile(_:)), "i", [.command, .shift])
+        item(sequence, "Set Pre-master...", #selector(MainWindowController.setSequencePremaster(_:)), "")
+        item(sequence, "Remove Pre-master", #selector(MainWindowController.removeSequencePremaster(_:)), "")
+        item(sequence, "Add Pre-masters...", #selector(MainWindowController.addSequencePremasters(_:)), "")
+        item(sequence, "Align Pre-master...", #selector(MainWindowController.alignSequencePremaster(_:)), "")
+        item(sequence, "Confirm Alignment", #selector(MainWindowController.confirmSequenceAlignment(_:)), "")
+        item(sequence, "Show in Finder", #selector(MainWindowController.showSequenceFileInFinder(_:)), "")
 
         let play = submenu(main, "Playback")
         item(play, "Play", #selector(MainWindowController.togglePlay(_:)), " ", [])

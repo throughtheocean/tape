@@ -293,13 +293,31 @@ final class MultitrackTests: XCTestCase {
             // Every session plays in stereo now; a mono M5 session plays its channel on both sides.
             XCTAssertEqual(now.count, 2)
             XCTAssertEqual(now[0].count, m5[0].count)
+            // Where one region plays, the samples are M5's exactly. Where two faded regions overlap, the second is
+            // added with a multiply-add (vDSP_vma), whose rounding depends on the toolchain and system it was built
+            // with; there the renders may differ by a float rounding step, held to under one 24-bit step.
+            var overlap = [Bool](repeating: false, count: now[0].count)
+            let regions = file.document.regions
+            for (i, a) in regions.enumerated() {
+                for b in regions[(i + 1)...] {
+                    let lo = max(a.position, b.position), hi = min(a.position + a.length, b.position + b.length)
+                    if lo < hi { for f in Int(lo)..<min(Int(hi), overlap.count) { overlap[f] = true } }
+                }
+            }
+            let step24 = Float(1) / Float(1 << 23)
             for c in 0..<2 {
-                XCTAssertEqual(now[c], m5[min(c, m5.count - 1)], "\(name) channel \(c) is sample identical")
+                let ref = m5[min(c, m5.count - 1)]
+                var outside = 0, inside = 0.0 as Float
+                for f in 0..<now[c].count where now[c][f] != ref[f] {
+                    if overlap[f] { inside = max(inside, abs(now[c][f] - ref[f])) } else { outside += 1 }
+                }
+                XCTAssertEqual(outside, 0, "\(name) channel \(c): sample identical where one region plays")
+                XCTAssertLessThan(inside, step24, "\(name) channel \(c): overlaps within one 24-bit step")
             }
 
             try package.save(file)
             let saved = try String(contentsOf: package.projectURL, encoding: .utf8)
-            XCTAssertTrue(saved.contains("\"version\" : 2"), name)
+            XCTAssertTrue(saved.contains("\"version\" : \(ProjectFile.currentVersion)"), name)
             XCTAssertTrue(saved.contains("\"tracks\""), name)
             XCTAssertEqual(try package.load().document, file.document)
         }

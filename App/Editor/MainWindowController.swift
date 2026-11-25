@@ -40,6 +40,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tapeDocument.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.updateTitle() }
         }.store(in: &subscriptions)
+        tapeDocument.$newer.removeDuplicates().compactMap { $0 }.sink { [weak self] newer in
+            DispatchQueue.main.async { self?.showNewerDocument(newer) }
+        }.store(in: &subscriptions)
     }
 
     @available(*, unavailable)
@@ -74,6 +77,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let content = FileDropView()
         content.onDrop = { [weak self] urls, point, option in self?.dropFiles(urls, at: point, keepBoth: option) ?? false }
         content.canDrop = { RecordController.shared.isRecording == false }
+        timeline.compareView.onDrop = { [weak self] urls, slot in self?.dropIntoCompare(urls, slot: slot) ?? false }
+        timeline.sequenceView.onDrop = { [weak self] urls, index in self?.dropIntoSequence(urls, at: index) ?? false }
+        timeline.sequenceView.list.onLocate = { [weak self] id, version in self?.locateSequenceFile(id, version: version) }
+        timeline.sequenceView.list.onDropOnRow = { [weak self] id, url in self?.askDropOnRow(id, url: url) }
+        timeline.sequenceView.list.onRowAction = { [weak self] id, action in self?.rowAction(id, action) }
         content.wantsLayer = true
         content.layer?.backgroundColor = Theme.chrome.cgColor
         for v in [sidebar, sidebarLine, transport, timeline, sidebarHandle] as [NSView] {
@@ -187,8 +195,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func updateTitle() {
-        window?.title = tapeDocument.displayName
+        window?.title = tapeDocument.displayName + (tapeDocument.newer != nil ? " (not saved: newer document)" : "")
         window?.representedURL = tapeDocument.isUntitled ? nil : tapeDocument.package.url
+    }
+
+    /// Opened, or found while saving, newer than this build knows: say so once; nothing is saved from now on.
+    private func showNewerDocument(_ newer: NewerDocument) {
+        updateTitle()
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "\u{201C}\(tapeDocument.displayName)\u{201D} is newer than this Tape"
+        alert.informativeText = newer.message + "\n\nYou can look at it, play it and export from it, but this build "
+            + "will not save it, so nothing the newer build wrote is lost. Open it with the newer build to keep working on it."
+        alert.addButton(withTitle: "OK")
+        if window.attachedSheet == nil {
+            openAlert = alert
+            alert.beginSheetModal(for: window) { [weak self] _ in MainActor.assumeIsolated { self?.openAlert = nil } }
+        } else {
+            alert.runModal()
+        }
     }
 
     func focusTimeline() {
@@ -283,6 +308,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func importAudio(urls: [URL]) {
+        if editor.sequenceMode { return editor.addToSequence(urls) }
         do {
             try tapeDocument.importAudio(urls, track: editor.selectedTrackID)
         } catch {
@@ -301,6 +327,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let audio = urls.filter { $0.pathExtension.lowercased() != TapePackage.fileExtension }
         if !packages.isEmpty { (NSApp.delegate as? AppDelegate)?.openURLs(packages) }
         guard !audio.isEmpty else { return !packages.isEmpty }
+        if editor.compare { return dropIntoCompare(audio, slot: nil) }
+        if editor.sequenceMode { return dropIntoSequence(audio, at: nil) }
         let metal = timeline.metalView
         let p = windowPoint.map { metal.convert($0, from: nil) }
         let inLanes = p.map { metal.bounds.contains($0) && Double($0.y) >= editor.laneViewport.top && Double($0.y) < editor.laneViewport.bottom } ?? false
@@ -324,6 +352,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         } catch {
             showError(error.localizedDescription)
         }
+        return true
+    }
+
+    /// Audio dropped in the compare view: from the square it landed on, else from the first empty one (A when all
+    /// four hold a version), each file replaces one version. The first one loaded is heard.
+    @discardableResult
+    func dropIntoCompare(_ urls: [URL], slot: Int?) -> Bool {
+        let packages = urls.filter { $0.pathExtension.lowercased() == TapePackage.fileExtension }
+        let audio = urls.filter { $0.pathExtension.lowercased() != TapePackage.fileExtension }
+        if !packages.isEmpty { (NSApp.delegate as? AppDelegate)?.openURLs(packages) }
+        guard !audio.isEmpty else { return !packages.isEmpty }
+        let tracks = editor.compareTracks
+        let project = tapeDocument.project
+        let firstEmpty = (0..<EditorController.compareSlotCount).first { i in
+            i >= tracks.count || !project.regions.contains { $0.trackId == tracks[i].id }
+        }
+        do {
+            let filled = try tapeDocument.loadCompareSlots(audio, from: slot ?? firstEmpty ?? 0,
+                                                           slotCount: EditorController.compareSlotCount)
+            if !filled.isEmpty { editor.selectCompareSlot(filled.lowerBound) }
+        } catch {
+            showError(error.localizedDescription)
+        }
+        return true
+    }
+
+    /// Audio dropped on the sequence list goes in before row `index` (at the end for nil); Tape projects open.
+    @discardableResult
+    func dropIntoSequence(_ urls: [URL], at index: Int?) -> Bool {
+        let packages = urls.filter { $0.pathExtension.lowercased() == TapePackage.fileExtension }
+        let audio = urls.filter { $0.pathExtension.lowercased() != TapePackage.fileExtension }
+        if !packages.isEmpty { (NSApp.delegate as? AppDelegate)?.openURLs(packages) }
+        guard !audio.isEmpty else { return !packages.isEmpty }
+        editor.addToSequence(audio, at: index ?? editor.sequence.items.count)
         return true
     }
 
@@ -354,10 +416,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: Edit actions
 
-    override func selectAll(_ sender: Any?) { editor.selectAll() }
-    @objc func deselectAll(_ sender: Any?) { editor.deselectAll() }
+    override func selectAll(_ sender: Any?) {
+        if editor.sequenceMode { return editor.selectAllSequenceRows() }
+        editor.selectAll()
+    }
+    @objc func deselectAll(_ sender: Any?) {
+        if editor.sequenceMode { return editor.deselectSequenceRows() }
+        editor.deselectAll()
+    }
     @objc func bladeRegions(_ sender: Any?) { editor.blade() }
     @objc func deleteRegions(_ sender: Any?) {
+        if editor.sequenceMode { return editor.removeSelectedSequenceRows() }
         if editor.multitrack, editor.headerFocused, editor.selectedIDs.isEmpty {
             removeTrack(sender)
         } else {
@@ -366,15 +435,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
     @objc func deleteRegionsLeavingGap(_ sender: Any?) { editor.deleteSelection(ripple: false) }
     @objc func duplicateRegions(_ sender: Any?) { editor.duplicateSelection() }
-    @objc func applyDefaultFades(_ sender: Any?) { editor.applyDefaultFades() }
+    @objc func applyDefaultFades(_ sender: Any?) {
+        if editor.sequenceMode { return editor.applyDefaultSequenceFades() }
+        editor.applyDefaultFades()
+    }
     @objc func nudgeLeft(_ sender: Any?) { editor.nudge(-1) }
     @objc func nudgeRight(_ sender: Any?) { editor.nudge(1) }
     @objc func selectTool(_ sender: Any?) { editor.tool = .select }
-    @objc func bladeTool(_ sender: Any?) { editor.tool = .blade }
+    @objc func bladeTool(_ sender: Any?) {
+        if editor.sequenceMode { return editor.toggleSideBreak() }
+        editor.tool = .blade
+    }
 
     private var fadeSheet: NSWindow?
 
     @objc func showFadeDialog(_ sender: Any?) {
+        if editor.sequenceMode { return showSequenceFadeDialog() }
         guard let window, fadeSheet == nil, let first = editor.selectedRegions.first else { return }
         let count = editor.selectedRegions.count
         let dialog = FadeDialog(sessionRate: editor.sessionRate, fadeIn: first.fadeIn, fadeOut: first.fadeOut, regionCount: count) {
@@ -390,11 +466,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.beginSheet(sheet)
     }
 
+    /// Option Cmd F in the Sequence view: the same dialog for the selected tracks, at the first one's rate.
+    private func showSequenceFadeDialog() {
+        let entries = editor.selectedSequenceEntries
+        guard let window, fadeSheet == nil, let first = entries.first else { return }
+        let rate = tapeDocument.currentFile(first).sampleRate
+        let dialog = FadeDialog(sessionRate: rate, fadeIn: first.fadeIn, fadeOut: first.fadeOut, regionCount: entries.count) {
+            [weak self] result in
+            guard let self, let sheet = self.fadeSheet else { return }
+            if let result { self.editor.setSequenceFades(fadeIn: result.0, fadeOut: result.1, rate: rate) }
+            window.endSheet(sheet)
+            self.fadeSheet = nil
+        }
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: dialog))
+        sheet.appearance = NSAppearance(named: .darkAqua)
+        fadeSheet = sheet
+        window.beginSheet(sheet)
+    }
+
     // MARK: Process
 
     private var processSheet: NSWindow?
     private(set) var processSession: ProcessSession?
-    private(set) var openAlert: NSAlert?
+    var openAlert: NSAlert?
 
     @objc func showProcess(_ sender: Any?) {
         guard let window, processSheet == nil,
@@ -421,13 +515,59 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var exportDestination: URL?
     private(set) var lastExportStatus = ""
 
-    @objc func showExport(_ sender: Any?) { presentExport(scope: nil, region: nil) }
+    @objc func showExport(_ sender: Any?) {
+        if editor.sequenceMode { return presentPremasterExport() }
+        presentExport(scope: nil, region: nil)
+    }
     @objc func showExportEachRegion(_ sender: Any?) { presentExport(scope: .eachRegion, region: nil) }
 
     /// Right click on a region: export just that region.
     @objc func exportRegion(_ sender: Any?) {
         guard let id = (sender as? NSMenuItem)?.representedObject as? UUID else { return }
         presentExport(scope: nil, region: id)
+    }
+
+    var alignSheet: NSWindow?
+    var alignSession: AlignSession?
+    var pairingSheet: NSWindow?
+    var pairingSession: PairingSession?
+    private var premasterSheet: NSWindow?
+    private(set) var premasterSession: PremasterSession?
+    private(set) var lastPremasterFolder: URL?
+
+    /// Cmd E in the Sequence view.
+    func presentPremasterExport() {
+        guard let window, premasterSheet == nil, window.attachedSheet == nil else { return }
+        timeline.sequenceView.list.commitEditing()
+        let session = PremasterSession(editor: editor)
+        let view = PremasterSheet(session: session, window: { [weak self] in self?.premasterSheet },
+                                  export: { [weak self] in self?.runPremasterExport() },
+                                  close: { [weak self] in self?.closePremasterSheet() })
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+        sheet.appearance = NSAppearance(named: .darkAqua)
+        premasterSheet = sheet
+        premasterSession = session
+        window.beginSheet(sheet)
+    }
+
+    /// The sheet's Export button (Return).
+    func runPremasterExport() {
+        guard let session = premasterSession, let sheet = premasterSheet else { return }
+        session.start(in: sheet, destination: exportDestination) { [weak self] url in
+            guard let self else { return }
+            self.lastExportStatus = session.status
+            guard let url else { return }
+            self.lastPremasterFolder = url
+            self.closePremasterSheet()
+            if self.exportDestination == nil { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+    }
+
+    func closePremasterSheet() {
+        guard let window, let sheet = premasterSheet else { return }
+        window.endSheet(sheet)
+        premasterSheet = nil
+        premasterSession = nil
     }
 
     private func presentExport(scope: ExportScopeKind?, region: UUID?) {
@@ -567,12 +707,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: Tracks
 
     @objc func toggleMultitrack(_ sender: Any?) { editor.multitrack.toggle() }
+    @objc func toggleCompare(_ sender: Any?) { editor.viewMode = editor.compare ? .single : .compare }
+    @objc func toggleSequence(_ sender: Any?) {
+        editor.viewMode = editor.sequenceMode ? .single : .sequence
+        if editor.sequenceMode { window?.makeFirstResponder(timeline.sequenceView.list) }
+    }
+    @objc func nextTransition(_ sender: Any?) { editor.nextTransition() }
+    @objc func previousTransition(_ sender: Any?) { editor.previousTransition() }
+    @objc func moveSequenceRowsUp(_ sender: Any?) { editor.moveSelectedSequenceRows(by: -1) }
+    @objc func moveSequenceRowsDown(_ sender: Any?) { editor.moveSelectedSequenceRows(by: 1) }
+    @objc func extendSequenceSelectionUp(_ sender: Any?) { editor.selectAdjacentSequenceRow(by: -1, extend: true) }
+    @objc func extendSequenceSelectionDown(_ sender: Any?) { editor.selectAdjacentSequenceRow(by: 1, extend: true) }
+    /// Menu items Version A to D carry the slot in their tag.
+    @objc func hearCompareVersion(_ sender: Any?) {
+        guard let slot = (sender as? NSMenuItem)?.tag else { return }
+        editor.selectCompareSlot(slot)
+    }
     @objc func toggleOnlyTrack(_ sender: Any?) { editor.onlyTrack.toggle() }
     @objc func toggleMagnetic(_ sender: Any?) { editor.toggleMagnetic(editor.selectedTrackID) }
     @objc func addTrack(_ sender: Any?) { editor.addTrack() }
     @objc func cycleLaneHeight(_ sender: Any?) { editor.cycleLaneHeight() }
-    @objc func selectPreviousTrack(_ sender: Any?) { editor.selectAdjacentTrack(by: -1) }
-    @objc func selectNextTrack(_ sender: Any?) { editor.selectAdjacentTrack(by: 1) }
+    @objc func selectPreviousTrack(_ sender: Any?) {
+        if editor.sequenceMode { return editor.selectAdjacentSequenceRow(by: -1) }
+        if editor.compare { return editor.selectCompareSlot((editor.compareSlot ?? 0) - 1) }
+        editor.selectAdjacentTrack(by: -1)
+    }
+    @objc func selectNextTrack(_ sender: Any?) {
+        if editor.sequenceMode { return editor.selectAdjacentSequenceRow(by: 1) }
+        if editor.compare { return editor.selectCompareSlot((editor.compareSlot ?? -1) + 1) }
+        editor.selectAdjacentTrack(by: 1)
+    }
     @objc func toggleExpandTrack(_ sender: Any?) { editor.expandSelected.toggle() }
 
     /// Removes the selected track, asking first when it holds regions.
@@ -617,10 +781,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         setInspectorVisible(!isInspectorVisible)
     }
 
+    /// Region and track edits, off in the compare view: there the squares show the versions, not the timeline.
+    private static let timelineEdits: Set<Selector> = [
+        #selector(bladeRegions(_:)), #selector(deleteRegions(_:)), #selector(deleteRegionsLeavingGap(_:)),
+        #selector(duplicateRegions(_:)), #selector(applyDefaultFades(_:)), #selector(showFadeDialog(_:)),
+        #selector(nudgeLeft(_:)), #selector(nudgeRight(_:)), #selector(selectAll(_:)), #selector(selectTool(_:)),
+        #selector(bladeTool(_:)), #selector(showProcess(_:)), #selector(toggleOnlyTrack(_:)), #selector(toggleMagnetic(_:)),
+        #selector(cycleLaneHeight(_:)), #selector(toggleExpandTrack(_:)), #selector(removeTrack(_:)),
+    ]
+
+    /// Timeline commands that do nothing in the Sequence view, on top of the region and track edits.
+    private static let timelineOnly: Set<Selector> = [
+        #selector(setRangeIn(_:)), #selector(setRangeOut(_:)), #selector(clearRange(_:)), #selector(toggleRecord(_:)),
+        #selector(toggleClickLocates(_:)), #selector(toggleSnapToZero(_:)), #selector(zoomInTimeline(_:)),
+        #selector(zoomOutTimeline(_:)), #selector(zoomToFit(_:)), #selector(exportRegion(_:)),
+        #selector(showExportEachRegion(_:)), #selector(addTrack(_:)), #selector(toggleCrossfadeCuts(_:)),
+    ]
+
+    /// Commands of the Sequence view, off elsewhere.
+    private static let sequenceOnly: Set<Selector> = [
+        #selector(nextTransition(_:)), #selector(previousTransition(_:)), #selector(moveSequenceRowsUp(_:)),
+        #selector(moveSequenceRowsDown(_:)), #selector(extendSequenceSelectionUp(_:)), #selector(extendSequenceSelectionDown(_:)),
+        #selector(editSequenceTitle(_:)), #selector(editSequenceGap(_:)), #selector(zoomSequenceStart(_:)),
+        #selector(zoomSequenceEnd(_:)), #selector(toggleSideBreak(_:)), #selector(toggleMatchLoudness(_:)),
+        #selector(replaceSequenceFile(_:)), #selector(showSequenceFileInFinder(_:)), #selector(toggleSequenceVersion(_:)),
+        #selector(setSequencePremaster(_:)), #selector(removeSequencePremaster(_:)), #selector(addSequencePremasters(_:)),
+        #selector(alignSequencePremaster(_:)), #selector(confirmSequenceAlignment(_:)),
+    ]
+    /// Region edits that act on tracks in the Sequence view.
+    private static let sequenceEdits: Set<Selector> = [
+        #selector(deleteRegions(_:)), #selector(selectAll(_:)), #selector(bladeTool(_:)), #selector(applyDefaultFades(_:)),
+        #selector(showFadeDialog(_:)),
+    ]
+
     /// Single key shortcuts are disabled while a text field edits, so typing works there.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let editingText = window?.firstResponder is NSTextView
         if editingText, item.keyEquivalentModifierMask.isEmpty || item.keyEquivalentModifierMask == .shift { return false }
+        if editor.compare, let action = item.action, Self.timelineEdits.contains(action) { return false }
+        if let action = item.action {
+            if editor.sequenceMode, Self.timelineOnly.contains(action) { return false }
+            if editor.sequenceMode, Self.timelineEdits.contains(action), !Self.sequenceEdits.contains(action) { return false }
+            if !editor.sequenceMode, Self.sequenceOnly.contains(action) { return false }
+        }
+        if editor.sequenceMode { return validateSequenceItem(item, editingText: editingText) }
         switch item.action {
         case #selector(togglePlay(_:)):
             if RecordController.shared.isRecording {
@@ -628,7 +832,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 return true
             }
             item.title = editor.isPlaying ? "Pause" : "Play"
-            return tapeDocument.project.sessionRate != nil
+            return editor.canPlay
         case #selector(toggleRecord(_:)):
             item.title = RecordController.shared.isRecording ? "Stop Recording" : "Record"
             return true
@@ -658,14 +862,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleMultitrack(_:)):
             item.state = editor.multitrack ? .on : .off
             return true
+        case #selector(toggleCompare(_:)):
+            item.state = editor.compare ? .on : .off
+            return !RecordController.shared.isRecording
+        case #selector(toggleSequence(_:)):
+            item.state = editor.sequenceMode ? .on : .off
+            return !RecordController.shared.isRecording
+        case #selector(importAudio(_:)):
+            item.title = "Import Audio..."
+            return true
+        case #selector(hearCompareVersion(_:)):
+            item.state = editor.compare && editor.compareSlot == item.tag ? .on : .off
+            return editor.compare && editor.compareTracks.indices.contains(item.tag)
         case #selector(toggleMagnetic(_:)):
             item.state = editor.selectedTrack.magnetic ? .on : .off
             return window?.attachedSheet == nil
         case #selector(addTrack(_:)):
             return !RecordController.shared.isRecording
         case #selector(selectPreviousTrack(_:)):
+            if editor.compare { return (editor.compareSlot ?? 0) > 0 }
             return (editor.project.trackIndex(editor.selectedTrackID) ?? 0) > 0 && !RecordController.shared.isRecording
         case #selector(selectNextTrack(_:)):
+            if editor.compare { return (editor.compareSlot ?? -1) < editor.compareTracks.count - 1 }
             return (editor.project.trackIndex(editor.selectedTrackID) ?? 0) < editor.project.tracks.count - 1
                 && !RecordController.shared.isRecording
         case #selector(removeTrack(_:)):
@@ -692,6 +910,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(bladeRegions(_:)), #selector(selectAll(_:)):
             return !tapeDocument.project.regions.isEmpty
         case #selector(showExport(_:)), #selector(exportRegion(_:)), #selector(showExportEachRegion(_:)):
+            if item.action == #selector(showExport(_:)) { item.title = "Export..." }
             return window?.attachedSheet == nil && !RecordController.shared.isRecording && !editor.project.regions.isEmpty
         case #selector(showProcess(_:)):
             return processSheet == nil && fadeSheet == nil && !RecordController.shared.isRecording && ProcessSession.canProcess(editor)
@@ -706,10 +925,120 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = editor.tool == .select ? .on : .off
             return true
         case #selector(bladeTool(_:)):
+            item.title = "Blade Tool"
             item.state = editor.tool == .blade ? .on : .off
             return true
         default:
             return true
         }
+    }
+
+    /// Menu state in the Sequence view.
+    private func validateSequenceItem(_ item: NSMenuItem, editingText: Bool) -> Bool {
+        let rows = editor.sequenceRowIDs
+        switch item.action {
+        case #selector(togglePlay(_:)):
+            item.title = editor.isPlaying ? "Pause" : "Play"
+            return editor.canPlay
+        case #selector(toggleSequence(_:)):
+            item.state = .on
+            return true
+        case #selector(toggleMultitrack(_:)), #selector(toggleCompare(_:)):
+            item.state = .off
+            return true
+        case #selector(importAudio(_:)):
+            item.title = "Add Files..."
+            return window?.attachedSheet == nil
+        case #selector(nextTransition(_:)), #selector(previousTransition(_:)):
+            return editor.sequenceTimeline.slots.count > 1
+        case #selector(moveSequenceRowsUp(_:)), #selector(moveSequenceRowsDown(_:)):
+            return !editingText && !editor.sequenceSelection.isEmpty
+        case #selector(selectPreviousTrack(_:)), #selector(selectNextTrack(_:)), #selector(selectAll(_:)),
+             #selector(extendSequenceSelectionUp(_:)), #selector(extendSequenceSelectionDown(_:)):
+            return !rows.isEmpty
+        case #selector(deleteRegions(_:)):
+            item.title = editor.sequenceSelection.count > 1 ? "Remove Tracks" : "Remove Track"
+            return !editor.sequenceSelection.isEmpty
+        case #selector(deselectAll(_:)):
+            return window?.attachedSheet == nil && !(window?.firstResponder is NSText) && !editor.sequenceSelection.isEmpty
+        case #selector(hearCompareVersion(_:)), #selector(toggleOnlyTrack(_:)), #selector(toggleMagnetic(_:)),
+             #selector(cycleLaneHeight(_:)), #selector(toggleExpandTrack(_:)), #selector(removeTrack(_:)),
+             #selector(showProcess(_:)), #selector(deleteRegionsLeavingGap(_:)):
+            return false
+        case #selector(toggleLoop(_:)):
+            item.state = editor.loopEnabled ? .on : .off
+            return true
+        case #selector(toggleInspector(_:)):
+            item.title = AppSettings.shared.inspectorVisible ? "Hide Inspector" : "Show Inspector"
+            return true
+        case #selector(nextLoudnessReading(_:)):
+            item.title = "Loudness Reading: \(AppSettings.shared.loudnessMode.title)"
+            return true
+        case #selector(bladeTool(_:)), #selector(toggleSideBreak(_:)):
+            item.title = sideBreakTitle
+            item.state = .off
+            return !editingText && !editor.sequenceSelection.isEmpty
+        case #selector(selectTool(_:)):
+            item.state = .off
+            return false
+        case #selector(applyDefaultFades(_:)), #selector(showFadeDialog(_:)):
+            return !editingText && !editor.selectedSequenceEntries.isEmpty && window?.attachedSheet == nil
+        case #selector(editSequenceTitle(_:)):
+            return !editingText && editor.singleSelectedEntry != nil
+        case #selector(editSequenceGap(_:)):
+            guard !editingText, let e = editor.singleSelectedEntry, let slot = editor.sequenceTimeline.slot(e.id) else { return false }
+            return slot.index < editor.sequenceTimeline.slots.count - 1
+        case #selector(zoomSequenceStart(_:)), #selector(zoomSequenceEnd(_:)):
+            let atEnd = item.action == #selector(zoomSequenceEnd(_:))
+            let zoom = editor.sequenceZoom
+            item.state = zoom != nil && zoom?.atEnd == atEnd && zoom?.entryID == editor.singleSelectedEntry?.id ? .on : .off
+            return !editingText && editor.singleSelectedEntry.map { !tapeDocument.isMissing($0) } == true
+        case #selector(toggleMatchLoudness(_:)):
+            item.state = editor.matchLoudness ? .on : .off
+            return !editingText && !editor.sequence.entries.isEmpty
+        case #selector(replaceSequenceFile(_:)):
+            let e = editor.singleSelectedEntry
+            if editor.sequenceVersion == .premaster {
+                let missing = e.map { tapeDocument.isPremasterMissing($0) } == true
+                item.title = e?.premaster == nil ? "Set Pre-master..." : missing ? "Locate Pre-master..." : "Replace Pre-master..."
+            } else {
+                let missing = e.map { tapeDocument.isMissing($0) } == true
+                item.title = missing ? "Locate Master..." : "Replace Master..."
+            }
+            return e != nil && window?.attachedSheet == nil
+        case #selector(toggleSequenceVersion(_:)):
+            item.state = editor.sequenceVersion == .premaster ? .on : .off
+            return !editingText
+        case #selector(setSequencePremaster(_:)):
+            let e = editor.singleSelectedEntry
+            item.title = e?.premaster == nil ? "Set Pre-master..." : "Replace Pre-master..."
+            return e != nil && window?.attachedSheet == nil
+        case #selector(removeSequencePremaster(_:)):
+            return !editingText && editor.selectedSequenceEntries.contains { $0.premaster != nil }
+        case #selector(addSequencePremasters(_:)):
+            return !editor.sequence.entries.isEmpty && window?.attachedSheet == nil
+        case #selector(alignSequencePremaster(_:)):
+            let e = editor.singleSelectedEntry
+            return e.map { tapeDocument.currentPremaster($0) != nil && !tapeDocument.isPremasterMissing($0) } == true
+                && window?.attachedSheet == nil
+        case #selector(confirmSequenceAlignment(_:)):
+            return !editingText && editor.selectedSequenceEntries.contains { tapeDocument.needsCheck($0) }
+        case #selector(showSequenceFileInFinder(_:)):
+            return editor.singleSelectedEntry.map { !tapeDocument.isMissing($0) } == true
+        case #selector(showExport(_:)):
+            item.title = "Export Pre-master..."
+            return window?.attachedSheet == nil && !editor.sequence.entries.isEmpty
+        default:
+            return true
+        }
+    }
+
+    /// Insert or Remove, as the side break command would do at the selection.
+    private var sideBreakTitle: String {
+        let items = editor.sequence.items, selection = editor.sequenceSelection
+        if items.contains(where: { selection.contains($0.id) && $0.entry == nil }) { return "Remove Side Break" }
+        if let last = items.indices.last(where: { selection.contains(items[$0].id) }), last + 1 < items.count,
+           items[last + 1].entry == nil { return "Remove Side Break" }
+        return "Insert Side Break"
     }
 }

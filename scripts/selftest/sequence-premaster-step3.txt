@@ -1,0 +1,44 @@
+# Master and pre-master per track, step 3: Export Pre-master with pre-masters.
+# Media: python3 scripts/selftest/make-premaster-album.py (easy and hard pairs). Writes into /tmp/tape-premaster-step3.
+# Done when the pre-masters are written at their masters' place, untrimmed ones identical to their source in range,
+# a short pre-master is flagged with the amount, a row without a pre-master blocks with the row named, and the
+# reference lists both paths and the offsets.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-album/masters/01 Night Drive - Master.wav" "/tmp/tape-album/masters/02 Halo master v3.wav" "/tmp/tape-album/masters/03 Paper Moon_MST.wav" "/tmp/tape-album/masters/04 Saltwater - Master 2025-11-02.wav" "/tmp/tape-album/masters/05 Glass House (Master).wav" "/tmp/tape-album/masters/06 Undertow - Master.wav" "/tmp/tape-album/masters/07 Fever Dream master.wav" "/tmp/tape-album/masters/08 Lantern - Master.wav" "/tmp/tape-album/masters/09 Mastermind - Master.wav" "/tmp/tape-album/masters/10 Low Tide_master_final.wav" "/tmp/tape-album/masters/11 Northern Line - Master.wav" "/tmp/tape-album/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+
+# Masters only: the export works as before.
+sequence premaster /tmp/tape-premaster-step3 tracks
+
+sequence addpre /tmp/tape-album/premasters
+sequence addpre ok
+sequence aligned /tmp/tape-album/truth.json
+
+# Trims and fades on two rows, one easy (02) and one hard (06); the rest untouched.
+sequence click 2
+key f
+sequence handle 2 trimStart 30
+sequence entry 2
+sequence click 6
+key f
+sequence handle 6 trimEnd -40
+sequence entry 6
+sequence measured
+
+sequence premaster /tmp/tape-premaster-step3 tracks snapshot
+
+# A short pre-master: flagged with the amount, still exported.
+sequence testfile write "/tmp/tape-premaster-step3-short.wav" 20
+sequence setpre 12 "/tmp/tape-premaster-step3-short.wav"
+sequence align 12 open
+sequence align 12 set 0
+sequence align 12 ok
+sequence premaster /tmp/tape-premaster-step3 tracks snapshot
+
+# A row without a pre-master: the export is blocked and names the row.
+sequence drop end "/tmp/tape-revisions/masters/First Patch 09 Rev Sep26 Master.wav"
+sequence waitloaded
+sequence premaster /tmp/tape-premaster-step3 tracks snapshot
+quit

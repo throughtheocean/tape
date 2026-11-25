@@ -1,0 +1,82 @@
+# Master and pre-master per track, step 1: model, alignment and the switch.
+# Media: python3 scripts/selftest/make-premaster-media.py (six pairs in /tmp/tape-pre, true offsets in truth.json).
+# Done when the six pre-masters align by themselves within 1 ms and switching while playing stays on the beat.
+wait 1
+key cmd+shift+r
+sequence drop end /tmp/tape-pre/tape-pre-01-master.wav /tmp/tape-pre/tape-pre-02-master.wav /tmp/tape-pre/tape-pre-03-master.wav /tmp/tape-pre/tape-pre-04-master.wav /tmp/tape-pre/tape-pre-05-master.wav /tmp/tape-pre/tape-pre-06-master.wav
+sequence waitloaded
+sequence mute
+sequence setpre 1 /tmp/tape-pre/tape-pre-01-premaster.wav
+sequence setpre 2 /tmp/tape-pre/tape-pre-02-premaster.wav
+sequence setpre 3 /tmp/tape-pre/tape-pre-03-premaster.wav
+sequence setpre 4 /tmp/tape-pre/tape-pre-04-premaster.wav
+sequence setpre 5 /tmp/tape-pre/tape-pre-05-premaster.wav
+sequence setpre 6 /tmp/tape-pre/tape-pre-06-premaster.wav
+sequence aligned /tmp/tape-pre/truth.json
+sequence waitloaded
+sequence measured on Master
+sequence status
+snapshot /tmp/tape-pre-master.png
+
+# The switch (V): the rows show and play the pre-masters; numbers follow.
+key v
+sequence measured on Pre-master
+sequence status
+snapshot /tmp/tape-pre-premaster.png
+key v
+
+# Switching while playing: playback goes on, the two lanes sit on the same sample where the playhead is.
+sequence wave 2 0.4
+wait 1.5
+sequence lanes before the switch
+key v
+sequence lanes right after V
+wait 1
+sequence lanes one second later
+key v
+sequence lanes after V back to Master
+sequence wave 5 0.6
+wait 1
+key v
+sequence lanes in track 5 (44.1 kHz pre-master) after V
+key space
+
+# Zoomed start view: the master drawn as an outline behind the pre-master.
+sequence click 3
+key s
+snapshot /tmp/tape-pre-zoom.png
+key s
+
+# A row without a pre-master plays its master and says why; Remove Pre-master is one undo step.
+sequence click 4
+menu Remove Pre-master
+sequence status
+key cmd+z
+sequence aligned
+
+# Coverage: track 07's pre-master starts 0.20 s late and ends 0.45 s early (offset -0.20 s): warned with the amount.
+# An unrelated pre-master on the same row: "Not aligned", the row keeps playing its master.
+sequence drop end /tmp/tape-pre/tape-pre-07-master.wav
+sequence waitloaded
+sequence setpre 7 /tmp/tape-pre/tape-pre-07-premaster.wav
+sequence aligned /tmp/tape-pre/truth.json
+sequence measured coverage
+sequence click 7
+key f
+sequence aligned with fades on track 07 (default fades lie where the pre-master has nothing)
+sequence setpre 7 /tmp/tape-pre/tape-pre-unrelated.wav
+sequence aligned unrelated pre-master on 07
+sequence status
+sequence wave 7 0.5
+wait 0.5
+sequence lanes in 07 with the switch on Pre-master: plays its master
+key space
+snapshot /tmp/tape-pre-notaligned.png
+key cmd+z
+key cmd+z
+key cmd+z
+
+# The switch and the offsets are kept with the document.
+sequence reopen
+sequence aligned /tmp/tape-pre/truth.json
+quit

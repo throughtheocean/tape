@@ -27,8 +27,9 @@ final class PerformanceTests: XCTestCase {
     func testProcessingTimeForTenMinutes() throws {
         guard ProcessInfo.processInfo.environment["TAPE_PERF"] == "1" else { throw XCTSkip("set TAPE_PERF=1") }
         let rate = 48000.0, frames = 10 * 60 * 48000
-        let channels = (0..<2).map { c in
-            (0..<frames).map { i in Float(0.3 * sin(2 * Double.pi * (220 + 110 * Double(c)) * Double(i) / rate)) }
+        let channels: [[Float]] = (0..<2).map { (c: Int) -> [Float] in
+            let step: Double = 2 * Double.pi * (220 + 110 * Double(c)) / rate
+            return (0..<frames).map { (i: Int) -> Float in Float(0.3 * sin(step * Double(i))) }
         }
         let source = MemorySource(samples: channels)
         let buffer = AudioBuffer(channels: channels, sampleRate: rate)
@@ -51,8 +52,9 @@ final class PerformanceTests: XCTestCase {
     func testExportTimeForTenMinutes() throws {
         guard ProcessInfo.processInfo.environment["TAPE_PERF"] == "1" else { throw XCTSkip("set TAPE_PERF=1") }
         let rate = 48000.0, frames = 10 * 60 * 48000
-        let channels = (0..<2).map { c in
-            (0..<frames).map { i in Float(0.3 * sin(2 * Double.pi * (220 + 110 * Double(c)) * Double(i) / rate)) }
+        let channels: [[Float]] = (0..<2).map { (c: Int) -> [Float] in
+            let step: Double = 2 * Double.pi * (220 + 110 * Double(c)) / rate
+            return (0..<frames).map { (i: Int) -> Float in Float(0.3 * sin(step * Double(i))) }
         }
         let id = UUID()
         let region = Region(name: "Long", sourceId: id, sourceIn: 0, sourceOut: Int64(frames), position: 0)

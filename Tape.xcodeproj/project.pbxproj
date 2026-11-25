@@ -13,14 +13,18 @@
 		087C428D740D2D6B23807D13 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E43A217D488DF323AA0EEEA3 /* AppDelegate.swift */; };
 		088A1C6E6CFE006CEA282187 /* SidebarResizeHandle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6068354885E63A68CCE07E8 /* SidebarResizeHandle.swift */; };
 		0D502DC3A44796A2A0B80B2F /* TransportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86A48630D1CC175D2F2B4E6D /* TransportPanel.swift */; };
+		0E9C52A373B8219062439EB2 /* SequenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85447DF73F816BB90718E053 /* SequenceView.swift */; };
+		15B6C1934AD4CE9405064891 /* CompareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25438B772B99CDD6D2C31998 /* CompareView.swift */; };
 		192037F86A06C366D92C4FF0 /* EditorController+Edit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 097E061F1D5376DA631D28B4 /* EditorController+Edit.swift */; };
 		21739973EDA4B80B89A8C9F5 /* RecordController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FDAF8C4D9AAD0F76BFB374C /* RecordController.swift */; };
+		21D16844E3E1587EA7FC81BB /* MainWindowController+Sequence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8645F075A539B0D8304FAFCB /* MainWindowController+Sequence.swift */; };
 		295AA51E63C9D3F4262B3D73 /* TimeFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3837FBB61B2023113976DFF6 /* TimeFormat.swift */; };
 		297E4B5A7C85271E55869AC3 /* InspectorPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4949DA3BBA85DBD18BCB8AC4 /* InspectorPanel.swift */; };
 		2A717C0A6D59E605B6A95A5A /* TimelineInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCA1C440CBE4A34CAB9F6C44 /* TimelineInteraction.swift */; };
 		322B1BB7B723FB52F7E89611 /* MainMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EB62817DE4B97642623DF54 /* MainMenu.swift */; };
 		34A852E77964DEDE6F829DA6 /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 7CB692CA19EE450EA90C3C42 /* Shaders.metal */; };
 		3A2ACFB2EC93C2C2FE13E4E7 /* RecordRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0EAA73E0D4806827A756D0 /* RecordRow.swift */; };
+		4397B06B47645C08126603EF /* PairingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9F1DA46DD275B58A9808E7 /* PairingSheet.swift */; };
 		61DA5651EAAC148B7931AC3C /* EditorController+Tracks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 673E0BA64A4334F7B01EBAF2 /* EditorController+Tracks.swift */; };
 		6A28821FA87E29E334D3957E /* TimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314F43268D44A239651F929E /* TimelineView.swift */; };
 		6BF330A01D9CCD9B722E1325 /* TapeHelp.html in Resources */ = {isa = PBXBuildFile; fileRef = C57FFF187E6D136D609D6199 /* TapeHelp.html */; };
@@ -30,17 +34,22 @@
 		87576A56C6B924A25AA627E6 /* NamePatternField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38F576BF88209C946C37089A /* NamePatternField.swift */; };
 		882AE7F859184C1CF43830C2 /* FadeDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBA048A20C51244AA1C1FB0A /* FadeDialog.swift */; };
 		9177290C0DB1B1CEDB22B8C6 /* ProcessSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5090E27854184DB6870B8F0C /* ProcessSession.swift */; };
+		9481F6E1640A73C3C8CBC900 /* PremasterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF5371D7423935547AC7697 /* PremasterSheet.swift */; };
 		991392AD8572BDD8BFD25669 /* TrackInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80BA9C483C0A752146EB7098 /* TrackInspector.swift */; };
 		9B95D4A36B544DA2DDEFCD0B /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C32BD636D5C7DA0595E10C3F /* SelfTest.swift */; };
 		A87396E038103BA1495C40A3 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48E068AC01D2C3FDC47FE76D /* Theme.swift */; };
 		AE65363F7D6498DDDF072998 /* MagnetIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 223606CE2CF74F5D5D354D7C /* MagnetIcon.swift */; };
 		B15AF3F27745C0A2A9DB0F14 /* ProcessSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61EAC9D5F540A45ECD293DA /* ProcessSheet.swift */; };
+		B6808F7A5241D8B6DCE5B188 /* EditorController+Sequence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675C9E494E47FAA0A233FFE5 /* EditorController+Sequence.swift */; };
 		BA879C266495C130A230355A /* EditorController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E4C33FC83E2C6915F8C1C3F /* EditorController.swift */; };
+		C9B319F73725B3BCC9785B91 /* SequenceInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62970A68635979ED9ED72C8 /* SequenceInspector.swift */; };
 		CF8985869AB527F5DBEB4392 /* TrackHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB7B6A6AAF3534114573439C /* TrackHeaders.swift */; };
+		D57E266C32EBB23D8C4059C4 /* AlignPremasterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F346F9A6448833AFEB82A539 /* AlignPremasterSheet.swift */; };
 		D5F29CF5DF61F404B2480C7F /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F240DEBE3473C566A1142715 /* ExportSheet.swift */; };
 		DB1E6DCCF78F6DBE5B09A6EF /* Benchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E6CC35575F8BC4EA331E2F /* Benchmark.swift */; };
 		E720119E65817EF107EA1B0F /* TapeDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = C706A94B2DCF35FA4AF1CD20 /* TapeDocument.swift */; };
 		E7B913BD30523581B1D09916 /* HelpWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6BD8F4CE63EF8A5D3A33444 /* HelpWindow.swift */; };
+		E7F3D287DCEEA135153C4297 /* PremasterSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E69D8D1EAAB1FD18E6D0D9E /* PremasterSettings.swift */; };
 		F43FC7F71D0E43740C47CEA3 /* ExportSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B0B74AB56E1FE9C1A558BF /* ExportSession.swift */; };
 		F5FA68136B342E6D25633B48 /* MainWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD71093FAD9D8D8AF8651895 /* MainWindowController.swift */; };
 		F75879D83194554262292096 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A973D8F2201B19458E321BDB /* AppSettings.swift */; };
@@ -53,18 +62,23 @@
 /* Begin PBXFileReference section */
 		097E061F1D5376DA631D28B4 /* EditorController+Edit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditorController+Edit.swift"; sourceTree = "<group>"; };
 		1B0EAA73E0D4806827A756D0 /* RecordRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordRow.swift; sourceTree = "<group>"; };
+		1E69D8D1EAAB1FD18E6D0D9E /* PremasterSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PremasterSettings.swift; sourceTree = "<group>"; };
 		209DCECA2D72E3B6C0D601A7 /* TapeCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TapeCore; path = TapeCore; sourceTree = SOURCE_ROOT; };
 		223606CE2CF74F5D5D354D7C /* MagnetIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MagnetIcon.swift; sourceTree = "<group>"; };
+		25438B772B99CDD6D2C31998 /* CompareView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompareView.swift; sourceTree = "<group>"; };
 		314F43268D44A239651F929E /* TimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineView.swift; sourceTree = "<group>"; };
 		3837FBB61B2023113976DFF6 /* TimeFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeFormat.swift; sourceTree = "<group>"; };
 		38F576BF88209C946C37089A /* NamePatternField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NamePatternField.swift; sourceTree = "<group>"; };
 		3B0B97B8EB63527C26C8D04B /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		48E068AC01D2C3FDC47FE76D /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		4949DA3BBA85DBD18BCB8AC4 /* InspectorPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorPanel.swift; sourceTree = "<group>"; };
+		4A9F1DA46DD275B58A9808E7 /* PairingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSheet.swift; sourceTree = "<group>"; };
 		4FCFBE893A13F42177DD57C6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5090E27854184DB6870B8F0C /* ProcessSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSession.swift; sourceTree = "<group>"; };
 		5EB62817DE4B97642623DF54 /* MainMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainMenu.swift; sourceTree = "<group>"; };
+		5FF5371D7423935547AC7697 /* PremasterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PremasterSheet.swift; sourceTree = "<group>"; };
 		673E0BA64A4334F7B01EBAF2 /* EditorController+Tracks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditorController+Tracks.swift"; sourceTree = "<group>"; };
+		675C9E494E47FAA0A233FFE5 /* EditorController+Sequence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditorController+Sequence.swift"; sourceTree = "<group>"; };
 		6C6E5C15D1404550C948BCF5 /* TimelineRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineRenderer.swift; sourceTree = "<group>"; };
 		6E4C33FC83E2C6915F8C1C3F /* EditorController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorController.swift; sourceTree = "<group>"; };
 		72747FEB6CCB0F98897DDE36 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
@@ -74,8 +88,11 @@
 		7FDAF8C4D9AAD0F76BFB374C /* RecordController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordController.swift; sourceTree = "<group>"; };
 		80BA9C483C0A752146EB7098 /* TrackInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackInspector.swift; sourceTree = "<group>"; };
 		83A67B8D6E50859C24A6AE7B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		85447DF73F816BB90718E053 /* SequenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SequenceView.swift; sourceTree = "<group>"; };
 		8584A24172F167D789D40B89 /* Tape.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tape.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8645F075A539B0D8304FAFCB /* MainWindowController+Sequence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MainWindowController+Sequence.swift"; sourceTree = "<group>"; };
 		86A48630D1CC175D2F2B4E6D /* TransportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportPanel.swift; sourceTree = "<group>"; };
+		A62970A68635979ED9ED72C8 /* SequenceInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SequenceInspector.swift; sourceTree = "<group>"; };
 		A973D8F2201B19458E321BDB /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		AB81A6302F5CC78B60F90F2E /* RegionInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionInspector.swift; sourceTree = "<group>"; };
 		AFCDF14646D1D2926481BD7E /* LoudnessMeterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoudnessMeterView.swift; sourceTree = "<group>"; };
@@ -92,6 +109,7 @@
 		E61EAC9D5F540A45ECD293DA /* ProcessSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSheet.swift; sourceTree = "<group>"; };
 		EBA048A20C51244AA1C1FB0A /* FadeDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FadeDialog.swift; sourceTree = "<group>"; };
 		F240DEBE3473C566A1142715 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSheet.swift; sourceTree = "<group>"; };
+		F346F9A6448833AFEB82A539 /* AlignPremasterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlignPremasterSheet.swift; sourceTree = "<group>"; };
 		F39EC6222798C2EB69184CE3 /* FileDropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDropView.swift; sourceTree = "<group>"; };
 		F8B0B74AB56E1FE9C1A558BF /* ExportSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSession.swift; sourceTree = "<group>"; };
 		FCA1C440CBE4A34CAB9F6C44 /* TimelineInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineInteraction.swift; sourceTree = "<group>"; };
@@ -110,12 +128,23 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		35A4ADC3D5153D13299CDFE6 /* Sequence */ = {
+			isa = PBXGroup;
+			children = (
+				F346F9A6448833AFEB82A539 /* AlignPremasterSheet.swift */,
+				4A9F1DA46DD275B58A9808E7 /* PairingSheet.swift */,
+			);
+			path = Sequence;
+			sourceTree = "<group>";
+		};
 		5DD9EF9E5CA7A5C231A97E7F /* Export */ = {
 			isa = PBXGroup;
 			children = (
 				F8B0B74AB56E1FE9C1A558BF /* ExportSession.swift */,
 				F240DEBE3473C566A1142715 /* ExportSheet.swift */,
 				38F576BF88209C946C37089A /* NamePatternField.swift */,
+				1E69D8D1EAAB1FD18E6D0D9E /* PremasterSettings.swift */,
+				5FF5371D7423935547AC7697 /* PremasterSheet.swift */,
 			);
 			path = Export;
 			sourceTree = "<group>";
@@ -166,9 +195,11 @@
 			children = (
 				6E4C33FC83E2C6915F8C1C3F /* EditorController.swift */,
 				097E061F1D5376DA631D28B4 /* EditorController+Edit.swift */,
+				675C9E494E47FAA0A233FFE5 /* EditorController+Sequence.swift */,
 				673E0BA64A4334F7B01EBAF2 /* EditorController+Tracks.swift */,
 				F39EC6222798C2EB69184CE3 /* FileDropView.swift */,
 				DD71093FAD9D8D8AF8651895 /* MainWindowController.swift */,
+				8645F075A539B0D8304FAFCB /* MainWindowController+Sequence.swift */,
 				E6068354885E63A68CCE07E8 /* SidebarResizeHandle.swift */,
 			);
 			path = Editor;
@@ -180,6 +211,7 @@
 				EBA048A20C51244AA1C1FB0A /* FadeDialog.swift */,
 				4949DA3BBA85DBD18BCB8AC4 /* InspectorPanel.swift */,
 				AB81A6302F5CC78B60F90F2E /* RegionInspector.swift */,
+				A62970A68635979ED9ED72C8 /* SequenceInspector.swift */,
 				80BA9C483C0A752146EB7098 /* TrackInspector.swift */,
 				86A48630D1CC175D2F2B4E6D /* TransportPanel.swift */,
 			);
@@ -211,6 +243,7 @@
 				C9FE7E77B612BC54C60EE31D /* Panels */,
 				E3F31F20FD764FD0C513D782 /* Process */,
 				9F12A1361BF1D4311BBD617D /* Record */,
+				35A4ADC3D5153D13299CDFE6 /* Sequence */,
 				7B22385BDE1DCC2EEB45EE77 /* Support */,
 				E259E68E9D2858BA4DDB4532 /* Timeline */,
 			);
@@ -220,7 +253,9 @@
 		E259E68E9D2858BA4DDB4532 /* Timeline */ = {
 			isa = PBXGroup;
 			children = (
+				25438B772B99CDD6D2C31998 /* CompareView.swift */,
 				AFCDF14646D1D2926481BD7E /* LoudnessMeterView.swift */,
+				85447DF73F816BB90718E053 /* SequenceView.swift */,
 				7CB692CA19EE450EA90C3C42 /* Shaders.metal */,
 				FCA1C440CBE4A34CAB9F6C44 /* TimelineInteraction.swift */,
 				6C6E5C15D1404550C948BCF5 /* TimelineRenderer.swift */,
@@ -279,7 +314,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					518E2037129B0255833CF628 = {
 						DevelopmentTeam = PRQ9CL3URA;
@@ -326,10 +361,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D57E266C32EBB23D8C4059C4 /* AlignPremasterSheet.swift in Sources */,
 				087C428D740D2D6B23807D13 /* AppDelegate.swift in Sources */,
 				F75879D83194554262292096 /* AppSettings.swift in Sources */,
 				DB1E6DCCF78F6DBE5B09A6EF /* Benchmark.swift in Sources */,
+				15B6C1934AD4CE9405064891 /* CompareView.swift in Sources */,
 				192037F86A06C366D92C4FF0 /* EditorController+Edit.swift in Sources */,
+				B6808F7A5241D8B6DCE5B188 /* EditorController+Sequence.swift in Sources */,
 				61DA5651EAAC148B7931AC3C /* EditorController+Tracks.swift in Sources */,
 				BA879C266495C130A230355A /* EditorController.swift in Sources */,
 				F43FC7F71D0E43740C47CEA3 /* ExportSession.swift in Sources */,
@@ -341,14 +379,20 @@
 				075616A34081AE7E472322DA /* LoudnessMeterView.swift in Sources */,
 				AE65363F7D6498DDDF072998 /* MagnetIcon.swift in Sources */,
 				322B1BB7B723FB52F7E89611 /* MainMenu.swift in Sources */,
+				21D16844E3E1587EA7FC81BB /* MainWindowController+Sequence.swift in Sources */,
 				F5FA68136B342E6D25633B48 /* MainWindowController.swift in Sources */,
 				87576A56C6B924A25AA627E6 /* NamePatternField.swift in Sources */,
+				4397B06B47645C08126603EF /* PairingSheet.swift in Sources */,
+				E7F3D287DCEEA135153C4297 /* PremasterSettings.swift in Sources */,
+				9481F6E1640A73C3C8CBC900 /* PremasterSheet.swift in Sources */,
 				9177290C0DB1B1CEDB22B8C6 /* ProcessSession.swift in Sources */,
 				B15AF3F27745C0A2A9DB0F14 /* ProcessSheet.swift in Sources */,
 				21739973EDA4B80B89A8C9F5 /* RecordController.swift in Sources */,
 				3A2ACFB2EC93C2C2FE13E4E7 /* RecordRow.swift in Sources */,
 				F7CEBBFF57F50815FDD3D38F /* RegionInspector.swift in Sources */,
 				9B95D4A36B544DA2DDEFCD0B /* SelfTest.swift in Sources */,
+				C9B319F73725B3BCC9785B91 /* SequenceInspector.swift in Sources */,
+				0E9C52A373B8219062439EB2 /* SequenceView.swift in Sources */,
 				34A852E77964DEDE6F829DA6 /* Shaders.metal in Sources */,
 				088A1C6E6CFE006CEA282187 /* SidebarResizeHandle.swift in Sources */,
 				E720119E65817EF107EA1B0F /* TapeDocument.swift in Sources */,

@@ -11,7 +11,10 @@ struct InspectorPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 let selected = document.project.regions.filter { editor.selection.contains($0.id) }
-                if selected.isEmpty, editor.multitrack, editor.headerFocused {
+                if editor.sequenceMode {
+                    SequenceInspector(editor: editor, document: document)
+                    section("Shortcuts") { sequenceShortcuts }
+                } else if selected.isEmpty, editor.multitrack, editor.headerFocused {
                     TrackInspector(editor: editor, track: editor.selectedTrack)
                 } else if selected.isEmpty {
                     documentSections
@@ -19,15 +22,45 @@ struct InspectorPanel: View {
                     RegionInspector(editor: editor, regions: selected, format: format)
                     if let range = editor.range { rangeSection(range) }
                 }
-                EditSettings()
-                section("Shortcuts") {
-                    if selected.isEmpty { generalShortcuts } else { regionShortcuts }
+                if !editor.sequenceMode {
+                    EditSettings()
+                    section("Shortcuts") {
+                        if selected.isEmpty { generalShortcuts } else { regionShortcuts }
+                    }
                 }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color.tapeChrome)
+    }
+
+    @ViewBuilder private var sequenceShortcuts: some View {
+        shortcut("Space", "Play / Pause")
+        shortcut("Right  Left", "Next, previous transition")
+        shortcut("Click wave", "Play from there")
+        shortcut("Up  Down", "Select previous, next track")
+        shortcut("Shift Up  Down", "Extend the selection")
+        shortcut("Option Up  Down", "Move selected tracks")
+        shortcut("Drag row", "Move selected tracks")
+        shortcut("Return  Tab", "Edit title, next title")
+        shortcut("G", "Type the gap (or drag it)")
+        shortcut("S  E", "Zoom to first, last 15 s")
+        shortcut("B", "Insert or remove a side break")
+        shortcut("F", "Default fades")
+        shortcut("Option Cmd F", "Fades...")
+        shortcut("Drag edges", "Trim; corners fade")
+        shortcut("Option drag", "Fade shape")
+        shortcut("M", "Match Loudness (listening)")
+        shortcut("Shift Cmd I", "Replace or locate file")
+        shortcut("Command E", "Export Pre-master")
+        shortcut("Command I", "Add files")
+        shortcut("Delete", "Remove from the sequence")
+        shortcut("Command A", "Select all tracks")
+        shortcut("Esc", "Deselect")
+        shortcut("J  K  L", "Shuttle back, stop, forward")
+        shortcut("Home  End", "Start, end")
+        shortcut("Shift Cmd R", "Sequence view")
     }
 
     @ViewBuilder private var regionShortcuts: some View {
@@ -66,6 +99,9 @@ struct InspectorPanel: View {
         shortcut("Home  End", "Start, end")
         shortcut("Command I", "Import audio")
         shortcut("Shift Cmd M", "Single or multitrack view")
+        shortcut("Shift Cmd C", "Version compare view")
+        shortcut("Shift Cmd R", "Sequence view")
+        shortcut("1 to 4", "Hear version A to D (compare)")
         shortcut("Command T", "Add track")
         shortcut("R", "Record, R or Space stops")
     }

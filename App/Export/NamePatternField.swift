@@ -15,6 +15,11 @@ struct NamePatternField: NSViewRepresentable {
         case "region": return "Region"
         case "track": return "Track"
         case "date": return "Date"
+        case "nr": return "Number"
+        case "artist": return "Artist"
+        case "album": return "Album"
+        case "title": return "Title"
+        case "side": return "Side"
         case "index":
             let width = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
             return width > 1 ? "Number " + String(repeating: "0", count: width - 1) + "1" : "Number"

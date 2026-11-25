@@ -1,0 +1,74 @@
+# Master and pre-master per track, step 2: Add Pre-masters… and Align Pre-master….
+# Media: python3 scripts/selftest/make-premaster-album.py (twelve masters in /tmp/tape-album/masters, their pre-masters,
+# one misnamed and one unrelated file in /tmp/tape-album/premasters, true offsets in truth.json).
+# Done when twelve pre-masters pair with twelve masters, the misnamed one by sound, the unrelated file is unmatched,
+# and an offset set by hand holds after reopening.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-album/masters/01 Night Drive - Master.wav" "/tmp/tape-album/masters/02 Halo master v3.wav" "/tmp/tape-album/masters/03 Paper Moon_MST.wav" "/tmp/tape-album/masters/04 Saltwater - Master 2025-11-02.wav" "/tmp/tape-album/masters/05 Glass House (Master).wav" "/tmp/tape-album/masters/06 Undertow - Master.wav" "/tmp/tape-album/masters/07 Fever Dream master.wav" "/tmp/tape-album/masters/08 Lantern - Master.wav" "/tmp/tape-album/masters/09 Mastermind - Master.wav" "/tmp/tape-album/masters/10 Low Tide_master_final.wav" "/tmp/tape-album/masters/11 Northern Line - Master.wav" "/tmp/tape-album/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+
+# The folder: paired by name, 08 by sound, Demo idea 3 unmatched; nothing applied yet.
+sequence addpre /tmp/tape-album/premasters
+snapshot /tmp/tape-album-pairing.png
+sequence aligned nothing applied while the sheet is open
+sequence addpre ok
+sequence aligned /tmp/tape-album/truth.json
+sequence tooltip 8
+sequence tooltip 9
+
+# One undo takes it all back; redo brings it all again.
+key cmd+z
+sequence aligned after undo
+key cmd+shift+z
+sequence aligned /tmp/tape-album/truth.json
+
+# Align Pre-master…: nudges of 1 and 10 ms, a typed offset, Cancel changes nothing; OK sets it by hand.
+sequence click 5
+sequence align 5 open
+snapshot /tmp/tape-album-align.png
+sequence align 5 nudge 1
+sequence align 5 nudge 10
+sequence align 5 nudge -11
+sequence align 5 set 1352.5
+sequence align 5 cancel
+sequence aligned cancel left row 5 as found
+sequence align 5 open
+sequence align 5 zoom 3
+snapshot /tmp/tape-album-align-zoom.png
+sequence align 5 nudge 2
+snapshot /tmp/tape-album-align-2ms.png
+sequence align 5 ok
+sequence tooltip 5
+
+# Kept through reopening; the automatic match does not overwrite it.
+sequence reopen
+sequence aligned /tmp/tape-album/truth.json
+sequence tooltip 5
+
+# The pre-master changes on disk: the offset stays, the row says "File changed, check alignment" until confirmed.
+sequence testfile touch "/tmp/tape-album/premasters/05 Glass House (Premaster).wav"
+sequence checkfiles
+sequence aligned after the pre-master changed on disk
+sequence status
+snapshot /tmp/tape-album-check.png
+sequence confirm 5
+# Moved: not a change, no check.
+sequence testfile move "/tmp/tape-album/premasters/05 Glass House (Premaster).wav" "/tmp/tape-album/05 Glass House (Premaster).wav"
+sequence checkfiles
+sequence aligned after the pre-master moved
+# Replaced by another file (another bounce): the same rule as a change on disk.
+sequence testfile copy "/tmp/tape-album/05 Glass House (Premaster).wav" "/tmp/tape-album/05 Glass House premaster v2.wav"
+sequence testfile touch "/tmp/tape-album/05 Glass House premaster v2.wav"
+sequence setpre 5 "/tmp/tape-album/05 Glass House premaster v2.wav"
+sequence aligned after Replace Pre-master
+sequence align 5 open
+sequence align 5 cancel
+# Find Again in the sheet, taken: found again, no longer by hand.
+sequence align 5 open
+sequence align 5 find
+sequence align 5 ok
+sequence aligned /tmp/tape-album/truth.json
+sequence testfile move "/tmp/tape-album/05 Glass House (Premaster).wav" "/tmp/tape-album/premasters/05 Glass House (Premaster).wav"
+quit

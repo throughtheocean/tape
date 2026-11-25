@@ -1,0 +1,41 @@
+# Sequence, step 3: measurements on the trimmed and faded result, checks, Match Loudness.
+# Media: python3 scripts/selftest/make-sequence-media.py. tape-seq-clip.wav (-3 dBFS, faded, six samples at full
+# scale at 4 s) must show clipping; tape-seq-cut.wav (-12 dBFS, stops at full level) a cut tail and an abrupt end.
+wait 1
+key cmd+shift+r
+sequence drop end /tmp/tape-seq-01.wav /tmp/tape-seq-clip.wav /tmp/tape-seq-cut.wav /tmp/tape-seq-07.wav
+sequence waitloaded
+sequence mute
+sequence measured
+snapshot /tmp/tape-seq-checks.png
+
+# Match Loudness: louder tracks are turned down to the quietest (07 at -22 dBFS, about -22.7 LUFS) for listening.
+# The numbers in the list stay as they are.
+key m
+sequence measured with Match Loudness on: the same numbers, only "heard" changes
+snapshot /tmp/tape-seq-match.png
+sequence wave 1 0.5
+wait 2
+tick 1
+loudness 01 heard with Match Loudness (near -22.7, momentary)
+key space
+key m
+sequence wave 1 0.5
+wait 2
+tick 1
+loudness 01 heard without Match Loudness (near -10.7, momentary)
+key space
+sequence measured Match Loudness off again
+
+# Nothing is fixed automatically: the cut track keeps its warnings until a fade out is set (F, by hand).
+sequence click 3
+key f
+sequence entry 3
+sequence measured after a default fade on the cut track: its cut tail and abrupt end are gone
+# A trim changes the measurement: cut the clipped place out of the clip track (end trim before 4 s).
+sequence click 2
+key e
+sequence handle 2 trimEnd -760
+sequence entry 2
+sequence measured clip track trimmed before its clipped place
+quit

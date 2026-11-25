@@ -19,7 +19,11 @@ final class TimelineView: NSView {
     private let corner = NSView()
     let headers: TrackHeaderColumn
     let loudnessMeter: LoudnessMeterView
+    let compareView: CompareView
+    let sequenceView: SequenceView
     private let headerCorner = NSView()
+    /// Over an empty timeline of a document that holds a sequence: where its tracks are.
+    private let sequenceHint = NSTextField(wrappingLabelWithString: "")
     private var observers: Set<AnyCancellable> = []
     private(set) var renderer: TimelineRenderer?
     private var displayLink: CADisplayLink?
@@ -32,6 +36,8 @@ final class TimelineView: NSView {
         labels = LabelsOverlayView(editor: editor)
         headers = TrackHeaderColumn(editor: editor)
         loudnessMeter = LoudnessMeterView(editor: editor)
+        compareView = CompareView(editor: editor)
+        sequenceView = SequenceView(editor: editor)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Theme.timeline.cgColor
@@ -53,7 +59,16 @@ final class TimelineView: NSView {
         addSubview(headerCorner)
         addSubview(headers)
         addSubview(loudnessMeter)
+        sequenceHint.alignment = .center
+        sequenceHint.textColor = Theme.secondaryText
+        sequenceHint.font = NSFont.systemFont(ofSize: 13)
+        sequenceHint.isHidden = true
+        addSubview(sequenceHint)
+        addSubview(compareView)
+        addSubview(sequenceView)
         editor.$multitrack.sink { [weak self] _ in self?.needsLayout = true }.store(in: &observers)
+        editor.$compare.sink { [weak self] _ in self?.needsLayout = true }.store(in: &observers)
+        editor.$sequenceMode.sink { [weak self] _ in self?.needsLayout = true }.store(in: &observers)
 
         let zoomBar = toolStrip.zoomBar
         zoomBar.value = { [unowned editor] in editor.zoom.normalized }
@@ -107,14 +122,38 @@ final class TimelineView: NSView {
         corner.frame = NSRect(x: 0, y: 0, width: side, height: barTop)
         sideBar.frame = NSRect(x: 0, y: barTop, width: side, height: max(0, b.height - barTop))
         sideBar.showsLaneTools = multi
-        headers.isHidden = !multi
-        headerCorner.isHidden = !multi
         headerCorner.frame = NSRect(x: h0, y: 0, width: x0 - h0, height: barTop)
         headers.frame = NSRect(x: h0, y: barTop, width: x0 - h0, height: max(0, b.height - barTop))
         editor.timelineWidth = Double(w - x0)
         editor.timelineHeight = Double(track.height)
         if multi { headers.refresh() }
+        // The compare view covers everything but the loudness column; what it covers is hidden so that its
+        // cursors and drop targets do not show through.
+        let compare = editor.compare
+        compareView.frame = NSRect(x: 0, y: 0, width: w, height: b.height)
+        compareView.isHidden = !compare
+        compareView.needsDisplay = true
+        // The sequence list covers the same area.
+        let sequence = editor.sequenceMode
+        sequenceView.frame = NSRect(x: 0, y: 0, width: w, height: b.height)
+        sequenceView.isHidden = !sequence
+        let covered = compare || sequence
+        for v in [ruler, metalView, labels, toolStrip, sideBar, corner] as [NSView] { v.isHidden = covered }
+        headers.isHidden = !multi || covered
+        headerCorner.isHidden = !multi || covered
+        sequenceHint.frame = NSRect(x: track.minX + 40, y: track.midY - 30, width: max(0, track.width - 80), height: 60)
+        updateSequenceHint()
         setDirty()
+    }
+
+    private func updateSequenceHint() {
+        let n = editor.document.sequence.entries.count
+        let show = !editor.compare && !editor.sequenceMode && n > 0 && editor.project.regions.isEmpty
+        if sequenceHint.isHidden == show {
+            sequenceHint.stringValue = "This document's \(n) track\(n == 1 ? "" : "s") are in its sequence, not on the timeline.\n"
+                + "Sequence (Shift Command R) shows them. Files dropped here start a timeline next to it."
+            sequenceHint.isHidden = !show
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -144,8 +183,19 @@ final class TimelineView: NSView {
         editor.updateMeters(now: t0)
         if editor.multitrack { headers.refresh() }
         loudnessMeter.refresh()
+        if editor.compare {
+            compareView.refresh()
+            dirty = false
+            return
+        }
+        if editor.sequenceMode {
+            sequenceView.refresh()
+            dirty = false
+            return
+        }
         guard dirty else { return }
         dirty = false
+        updateSequenceHint()
         metalView.draw()
         ruler.needsDisplay = true
         toolStrip.refresh()
@@ -358,10 +408,11 @@ final class RulerView: NSView {
 
     override func mouseDown(with event: NSEvent) { scrub(event) }
     override func mouseDragged(with event: NSEvent) { scrub(event) }
+    override func mouseUp(with event: NSEvent) { scrub(event, final: true) }
 
-    private func scrub(_ event: NSEvent) {
+    private func scrub(_ event: NSEvent, final: Bool = false) {
         let p = convert(event.locationInWindow, from: nil)
-        editor.locate(Int64(editor.frame(forX: Double(p.x)).rounded()))
+        editor.scrub(to: Int64(editor.frame(forX: Double(p.x)).rounded()), final: final)
     }
 }
 

@@ -1,0 +1,15 @@
+# Add Pre-masters… with the wrong version of the right track.
+# Media: python3 scripts/selftest/make-premaster-revisions.py (/tmp/tape-revisions).
+# Done when: First Patch shows "2 candidates" (revisions 09 and 08, both scores) with 09 chosen by name and revision;
+# Second Light gets revision 04, marked "different revision: 04 against 05"; the long version against the short edit
+# says where it differs; every pair says where it differs from its master.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-revisions/masters/First Patch 09 Rev Sep26 Master.wav" "/tmp/tape-revisions/masters/Second Light 05 Rev Oct02 Master.wav" "/tmp/tape-revisions/masters/Long Way Home 03 Rev Oct10 Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-revisions/premasters
+snapshot /tmp/tape-revisions-pairing.png
+sequence addpre ok
+sequence aligned
+quit

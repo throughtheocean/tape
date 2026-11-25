@@ -131,6 +131,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(clickLocatesMulti, forKey: "clickLocatesMulti") }
     }
 
+    /// Compare view: a click in a square's waveform also moves the playhead; the header only switches.
+    @Published var clickLocatesCompare: Bool {
+        didSet { defaults.set(clickLocatesCompare, forKey: "clickLocatesCompare") }
+    }
+
     /// Cut Out crossfades the join (and fades the edges when the gap stays).
     @Published var crossfadeCuts: Bool {
         didSet { defaults.set(crossfadeCuts, forKey: "crossfadeCuts") }
@@ -150,6 +155,13 @@ final class AppSettings: ObservableObject {
     @Published var nudgeMs: Double {
         didSet { defaults.set(nudgeMs, forKey: "nudgeMs") }
     }
+
+    /// Next and Previous Transition start this many seconds before the end of a track.
+    @Published var transitionPreRoll: Double {
+        didSet { defaults.set(transitionPreRoll, forKey: "transitionPreRoll") }
+    }
+
+    static let transitionPreRollChoices: [Double] = [3, 5, 10, 15, 20, 30]
 
     // MARK: Export settings
 
@@ -209,9 +221,11 @@ final class AppSettings: ObservableObject {
         inputMonitoring = InputMonitoring(rawValue: defaults.string(forKey: "inputMonitoring") ?? "") ?? .off
         defaultFadeMs = defaults.object(forKey: "defaultFadeMs") as? Double ?? 10
         nudgeMs = defaults.object(forKey: "nudgeMs") as? Double ?? 10
+        transitionPreRoll = defaults.object(forKey: "transitionPreRoll") as? Double ?? 10
         crossfadeCuts = defaults.object(forKey: "crossfadeCuts") as? Bool ?? true
         clickLocatesSingle = defaults.object(forKey: "clickLocatesSingle") as? Bool ?? true
         clickLocatesMulti = defaults.object(forKey: "clickLocatesMulti") as? Bool ?? false
+        clickLocatesCompare = defaults.object(forKey: "clickLocatesCompare") as? Bool ?? true
         crossfadeMs = defaults.object(forKey: "crossfadeMs") as? Double ?? 10
     }
 }

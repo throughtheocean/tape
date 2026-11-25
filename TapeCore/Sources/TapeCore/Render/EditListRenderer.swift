@@ -55,6 +55,9 @@ public struct EditList: @unchecked Sendable {
     /// Playback isolation ("Only"): when set, this track plays alone with its gain and pan, whatever the mute and
     /// solo flags say. Never set for export.
     public var isolatedTrack: UUID?
+    /// Version compare: playback renders each of these tracks isolated, side by side, and plays the one
+    /// `PlaybackEngine.compareLane` picks. Empty for normal playback. Never set for export.
+    public var compareTracks: [UUID] = []
     /// Index into `tracks` per region, -1 when the list has no tracks.
     let trackOfRegion: [Int]
 
@@ -83,6 +86,14 @@ public struct EditList: @unchecked Sendable {
         var l = EditList(regions: regions, sources: sources ?? self.sources, channelCount: channelCount, tracks: tracks,
                          masterGainDB: masterGainDB)
         l.isolatedTrack = isolatedTrack
+        l.compareTracks = compareTracks
+        return l
+    }
+
+    /// The same list played as a version compare of `tracks` (at most `PlaybackEngine.maxCompareLanes`).
+    public func comparing(_ tracks: [UUID]) -> EditList {
+        var l = self
+        l.compareTracks = Array(tracks.prefix(PlaybackEngine.maxCompareLanes))
         return l
     }
 

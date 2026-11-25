@@ -61,6 +61,28 @@ final class PlaybackTests: XCTestCase {
         assertEqual(head[1], reference(0, 6000)[1], "fade in")
     }
 
+    /// A declicked jump while playing: the old position fades out over `declickSeconds`, the new one fades in over
+    /// the same length, then plays sample for sample.
+    func testDeclickedJumpFadesOutThenIn() throws {
+        engine.play(from: 10000, speed: 1)
+        _ = try engine.renderManual(frames: 1024)
+        engine.play(from: 60000, speed: 1, declick: true)
+        let out = try engine.renderManual(frames: 4096)
+        let d = Int(48000 * PlaybackEngine.declickSeconds)
+        let old = reference(11024, d)[0]
+        let new = reference(60000, 4096 - d)[0]
+        var expected: [Float] = []
+        for k in 0..<d { expected.append(old[k] * Float(d - k - 1) / Float(d)) }
+        for k in 0..<(4096 - d) { expected.append(k < d ? new[k] * Float(k + 1) / Float(d) : new[k]) }
+        assertEqual(out[0], expected, "declicked jump")
+    }
+
+    /// Without declick, or from stopped, a play starts on its first sample.
+    func testPlayFromStoppedIgnoresDeclick() throws {
+        engine.play(from: 20000, speed: 1, declick: true)
+        assertEqual(try engine.renderManual(frames: 2048)[0], reference(20000, 2048)[0], "no fade from stopped")
+    }
+
     func testReversePlaysBackwards() throws {
         engine.play(from: 50000, speed: -1)
         let out = try engine.renderManual(frames: 10000)

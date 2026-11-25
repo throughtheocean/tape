@@ -12,6 +12,12 @@ public final class PlaybackEngine: @unchecked Sendable {
     public static let chunkFrames = 512
     static let slotCount = 16
     static let targetFill = 6
+    /// Versions a compare plays side by side.
+    public static let maxCompareLanes = 4
+    /// Length of the crossfade when the compare switches versions.
+    public static let compareCrossfadeSeconds = 0.01
+    /// Fade out of the old position and fade in of the new one when `play(declick:)` jumps while playing.
+    public static let declickSeconds = 0.005
 
     public private(set) var sessionRate: Double = 48000
     public private(set) var channelCount: Int = 2
@@ -50,6 +56,10 @@ public final class PlaybackEngine: @unchecked Sendable {
     private let bufferFrames = AtomicInt64(0)
     private let bufferSpeed = AtomicInt64(1)
     private let firstAudioHostTime = AtomicInt64(0)
+    /// The compare lane the render callback plays; it crossfades to a new one within one callback.
+    private let compareLaneIndex = AtomicInt64(0)
+    /// The generation that starts with a fade out of the old one and a fade in, or -1.
+    private let declickGeneration = AtomicInt64(-1)
     private var playRequestHostTime: UInt64 = 0
     private var pausedPosition: Int64 = 0
     private var configObserver: NSObjectProtocol?
@@ -80,7 +90,8 @@ public final class PlaybackEngine: @unchecked Sendable {
         shutdown()
         self.sessionRate = sessionRate
         self.channelCount = max(1, channelCount)
-        let ring = ChunkRing(slotCount: Self.slotCount, chunkFrames: Self.chunkFrames, channelCount: self.channelCount)
+        let ring = ChunkRing(slotCount: Self.slotCount, chunkFrames: Self.chunkFrames, channelCount: self.channelCount,
+                             laneCount: Self.maxCompareLanes)
         self.ring = ring
         let format = AVAudioFormat.deinterleavedFloat(sampleRate: sessionRate, channels: self.channelCount)
         let node = makeSourceNode(format: format, ring: ring)
@@ -196,22 +207,33 @@ public final class PlaybackEngine: @unchecked Sendable {
         wake.signal()
     }
 
+    /// Which of the edit list's `compareTracks` is heard. Takes effect at the next render callback, with a
+    /// `compareCrossfadeSeconds` crossfade while playing, since every version is already rendered.
+    public var compareLane: Int {
+        get { Int(compareLaneIndex.load()) }
+        set { compareLaneIndex.store(Int64(min(max(newValue, 0), Self.maxCompareLanes - 1))) }
+    }
+
     /// Range playback loops over, or nil for no loop.
     public func setLoop(_ range: SampleRange?) {
         lock.withLock { loopRange = range }
     }
 
-    public func play(from position: Int64, speed: Int = 1) {
+    /// Starts playing at `position`. With `declick` and playback already running (a locate, a scrub, a speed change),
+    /// what was playing fades out over `declickSeconds` and the new position fades in, instead of a hard cut.
+    public func play(from position: Int64, speed: Int = 1, declick: Bool = false) {
         let s = speed == 0 ? 1 : speed
         playRequestHostTime = mach_absolute_time()
         firstAudioHostTime.store(0)
         lastStartLatencyMs = nil
+        let wasPlaying = isPlaying
         lock.withLock {
             command.generation += 1
             command.start = position
             command.speed = Int64(s)
             command.playing = true
             producerEnded = false
+            declickGeneration.store(declick && wasPlaying ? command.generation : -1)
             publishGeneration(command.generation)
         }
         bufferPosition.store(position)
@@ -309,6 +331,15 @@ public final class PlaybackEngine: @unchecked Sendable {
         let underruns = self.underruns
         let lastGeneration = AtomicInt64(-1)
         let lastFull = AtomicInt64(0)
+        // Compare lanes: the one playing, the one fading out, and the frames of crossfade left.
+        let compareTarget = self.compareLaneIndex
+        let laneNow = AtomicInt64(0)
+        let laneFrom = AtomicInt64(0)
+        let fadeLeft = AtomicInt64(0)
+        let fadeFrames = max(1, Int(sessionRate * Self.compareCrossfadeSeconds))
+        let declickGeneration = self.declickGeneration
+        let declickFrames = max(1, Int(sessionRate * Self.declickSeconds))
+        let fadeInLeft = AtomicInt64(0)
 
         return AVAudioSourceNode(format: format) { _, timestamp, frameCount, ablPointer -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(ablPointer)
@@ -318,6 +349,43 @@ public final class PlaybackEngine: @unchecked Sendable {
             var offset = consumerOffset.load()
             var firstPosition: Int64 = .min
             var lastSpeed: Int64 = 1
+            let target = Int(compareTarget.load())
+            var current = Int(laneNow.load()), from = Int(laneFrom.load()), fade = Int(fadeLeft.load())
+            var fadeIn = Int(fadeInLeft.load())
+            let previous = lastGeneration.load()
+            if gen != previous {
+                let staleLane = current
+                current = target
+                fade = 0
+                fadeIn = 0
+                if declickGeneration.load() == gen {
+                    // The audio the old position had queued fades out within this callback, the new one fades in.
+                    let length = min(declickFrames, total)
+                    var r = ring.readIndex.load()
+                    var o = Int(offset)
+                    while out < length, r < ring.writeIndex.load() {
+                        let slot = Int(r % Int64(ring.slotCount))
+                        let header = ring.headers[slot]
+                        guard header.generation == previous else { break }
+                        let lane = min(staleLane, Int(max(1, header.lanes)) - 1)
+                        let n = min(Int(header.frames) - o, length - out)
+                        for c in 0..<min(channels, abl.count) {
+                            guard let dst = abl[c].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                            let src = ring.channel(slot: slot, lane: lane, channel: c) + o
+                            for k in 0..<n { dst[out + k] = src[k] * Float(length - out - k - 1) / Float(length) }
+                        }
+                        out += n
+                        o += n
+                        if o >= Int(header.frames) {
+                            r += 1
+                            o = 0
+                        }
+                    }
+                    ring.readIndex.store(r)
+                    offset = Int64(o)
+                    fadeIn = declickFrames
+                }
+            }
             while out < total {
                 let r = ring.readIndex.load()
                 if r == ring.writeIndex.load() { break }
@@ -328,14 +396,33 @@ public final class PlaybackEngine: @unchecked Sendable {
                     offset = 0
                     continue
                 }
-                if offset == 0 { meters.push(ring.meters + slot * MeterQueue.stride) }
-                if firstPosition == .min { firstPosition = header.startPosition + offset * header.speed }
+                let lanes = Int(max(1, header.lanes))
+                if target != current, fade == 0 {
+                    from = current
+                    current = target
+                    fade = fadeFrames
+                }
+                let cur = min(current, lanes - 1), old = min(from, lanes - 1)
+                if offset == 0 { meters.push(ring.meters(slot: slot, lane: cur)) }
+                if firstPosition == .min { firstPosition = header.startPosition + (offset - Int64(out)) * header.speed }
                 lastSpeed = header.speed
                 let n = min(Int(header.frames - offset), total - out)
+                let ramp = fade > 0 && old != cur ? min(n, fade) : 0
                 for c in 0..<min(channels, abl.count) {
                     guard let dst = abl[c].mData?.assumingMemoryBound(to: Float.self) else { continue }
-                    (dst + out).update(from: ring.channel(slot: slot, channel: c) + Int(offset), count: n)
+                    let b = ring.channel(slot: slot, lane: cur, channel: c) + Int(offset)
+                    if ramp > 0 {
+                        let a = ring.channel(slot: slot, lane: old, channel: c) + Int(offset)
+                        for k in 0..<ramp {
+                            let g = Float(fadeFrames - fade + k + 1) / Float(fadeFrames)
+                            dst[out + k] = a[k] + (b[k] - a[k]) * g
+                        }
+                    }
+                    (dst + out + ramp).update(from: b + ramp, count: n - ramp)
+                    for k in 0..<min(n, fadeIn) { dst[out + k] *= Float(declickFrames - fadeIn + k + 1) / Float(declickFrames) }
                 }
+                fade = ramp > 0 ? fade - ramp : 0
+                fadeIn -= min(n, fadeIn)
                 out += n
                 offset += Int64(n)
                 if offset >= header.frames {
@@ -344,6 +431,10 @@ public final class PlaybackEngine: @unchecked Sendable {
                 }
             }
             consumerOffset.store(offset)
+            laneNow.store(Int64(current))
+            laneFrom.store(Int64(from))
+            fadeLeft.store(Int64(fade))
+            fadeInLeft.store(Int64(fadeIn))
             if out < total, lastFull.load() == 1, lastGeneration.load() == gen { _ = underruns.add(1) }
             lastFull.store(out == total ? 1 : 0)
             lastGeneration.store(gen)
@@ -353,7 +444,7 @@ public final class PlaybackEngine: @unchecked Sendable {
                     (dst + out).update(repeating: 0, count: total - out)
                 }
             }
-            if out > 0 {
+            if out > 0, firstPosition != .min {
                 bufferPosition.store(firstPosition)
                 bufferFrames.store(Int64(out))
                 bufferSpeed.store(lastSpeed)
@@ -375,7 +466,8 @@ public final class PlaybackEngine: @unchecked Sendable {
         // K-weighting of what is played, per channel, for the loudness meter.
         let kSetup = vDSP_biquad_CreateSetup(Loudness.kWeighting(sampleRate: sessionRate), 2)
         defer { if let kSetup { vDSP_biquad_DestroySetup(kSetup) } }
-        var kDelays = [[Float]](repeating: [Float](repeating: 0, count: 6), count: ring.channelCount)
+        let freshDelays = [[Float]](repeating: [Float](repeating: 0, count: 6), count: ring.channelCount)
+        var kDelays = [[[Float]]](repeating: freshDelays, count: ring.laneCount)
         let kWeights = Loudness.weights(channelCount: ring.channelCount).map(Float.init)
         var kOut = [Float](repeating: 0, count: ring.chunkFrames)
         var myGeneration: Int64 = -1
@@ -398,7 +490,7 @@ public final class PlaybackEngine: @unchecked Sendable {
                 pos = cmd.start
                 speed = cmd.speed
                 ended = false
-                for c in kDelays.indices { kDelays[c] = [Float](repeating: 0, count: 6) }
+                for l in kDelays.indices { kDelays[l] = freshDelays }
             }
             if !cmd.playing || ended {
                 _ = wake.wait(timeout: .now() + .milliseconds(20))
@@ -449,37 +541,44 @@ public final class PlaybackEngine: @unchecked Sendable {
             outFrames = span / step
             span = outFrames * step
 
-            renderer.render(list, start: spanStart, frames: Int(span), into: work)
             let slot = Int(w % Int64(ring.slotCount))
             let n = Int(outFrames)
             let filter = [Float](repeating: 1 / Float(step), count: Int(step))
-            for c in 0..<ring.channelCount {
-                let dst = ring.channel(slot: slot, channel: c)
-                let src = work.channels[c]
-                if step == 1 {
-                    dst.update(from: src, count: n)
-                } else {
-                    // Box filter decimation.
-                    vDSP_desamp(src, vDSP_Stride(step), filter, dst, vDSP_Length(n), vDSP_Length(step))
+            // A compare renders every version of the span, each isolated, into its own lane.
+            let lanes = list.compareTracks.isEmpty ? 1 : min(list.compareTracks.count, ring.laneCount)
+            for lane in 0..<lanes {
+                let laneList = list.compareTracks.isEmpty ? list : list.isolating(list.compareTracks[lane])
+                renderer.render(laneList, start: spanStart, frames: Int(span), into: work)
+                for c in 0..<ring.channelCount {
+                    let dst = ring.channel(slot: slot, lane: lane, channel: c)
+                    let src = work.channels[c]
+                    if step == 1 {
+                        dst.update(from: src, count: n)
+                    } else {
+                        // Box filter decimation.
+                        vDSP_desamp(src, vDSP_Stride(step), filter, dst, vDSP_Length(n), vDSP_Length(step))
+                    }
+                    if speed < 0 { vDSP_vrvrs(dst, 1, vDSP_Length(n)) }
                 }
-                if speed < 0 { vDSP_vrvrs(dst, 1, vDSP_Length(n)) }
-            }
-            let meterSlot = ring.meters + slot * MeterQueue.stride
-            meterSlot.update(repeating: 0, count: MeterQueue.stride)
-            for (i, peak) in renderer.trackPeaks.prefix(MeterQueue.maxTracks).enumerated() { meterSlot[i] = peak }
-            for (i, peak) in renderer.masterPeaks.prefix(MeterQueue.maxMasterChannels).enumerated() {
-                meterSlot[MeterQueue.maxTracks + i] = peak
-            }
-            if let kSetup {
-                for c in 0..<min(ring.channelCount, MeterQueue.maxMasterChannels) {
-                    var squares: Float = 0
-                    vDSP_biquad(kSetup, &kDelays[c], ring.channel(slot: slot, channel: c), 1, &kOut, 1, vDSP_Length(n))
-                    vDSP_svesq(kOut, 1, &squares, vDSP_Length(n))
-                    meterSlot[MeterQueue.energyIndex + c] = squares * kWeights[c]
+                let meterSlot = ring.meters(slot: slot, lane: lane)
+                meterSlot.update(repeating: 0, count: MeterQueue.stride)
+                for (i, peak) in renderer.trackPeaks.prefix(MeterQueue.maxTracks).enumerated() { meterSlot[i] = peak }
+                for (i, peak) in renderer.masterPeaks.prefix(MeterQueue.maxMasterChannels).enumerated() {
+                    meterSlot[MeterQueue.maxTracks + i] = peak
                 }
-                meterSlot[MeterQueue.framesIndex] = Float(n)
+                if let kSetup {
+                    for c in 0..<min(ring.channelCount, MeterQueue.maxMasterChannels) {
+                        var squares: Float = 0
+                        vDSP_biquad(kSetup, &kDelays[lane][c], ring.channel(slot: slot, lane: lane, channel: c), 1, &kOut, 1,
+                                    vDSP_Length(n))
+                        vDSP_svesq(kOut, 1, &squares, vDSP_Length(n))
+                        meterSlot[MeterQueue.energyIndex + c] = squares * kWeights[c]
+                    }
+                    meterSlot[MeterQueue.framesIndex] = Float(n)
+                }
             }
-            ring.headers[slot] = ChunkRing.Header(generation: myGeneration, startPosition: pos, speed: speed, frames: outFrames)
+            ring.headers[slot] = ChunkRing.Header(generation: myGeneration, startPosition: pos, speed: speed, frames: outFrames,
+                                                  lanes: Int64(lanes))
             ring.writeIndex.store(w + 1)
             pos += speed > 0 ? span : -span
             if let loop {

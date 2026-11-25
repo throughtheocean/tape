@@ -223,8 +223,9 @@ extension EditorController {
     @discardableResult
     func updateMeters(now: Double) -> Bool {
         let peaks = playback.meters.drain()
-        if loudness.sampleRate != sessionRate || loudness.channels.count != project.mixChannelCount {
-            loudness = ChannelLoudness(sampleRate: sessionRate, channelCount: project.mixChannelCount)
+        let channels = sequenceMode ? 2 : project.mixChannelCount
+        if loudness.sampleRate != transportRate || loudness.channels.count != channels {
+            loudness = ChannelLoudness(sampleRate: transportRate, channelCount: channels)
         }
         if isPlaying, !loudnessWasPlaying { loudness.reset() }
         for e in peaks?.loudness ?? [] { loudness.add(energies: e.energies, frames: e.frames) }
@@ -243,7 +244,7 @@ extension EditorController {
             trackMeters = trackMeters.filter { ids.contains($0.key) }
         }
         for c in masterMeters.indices {
-            let channel = min(c, project.mixChannelCount - 1)
+            let channel = min(c, channels - 1)
             masterMeters[c].update(peak: peaks?.master[channel] ?? 0, now: now)
             active = active || masterMeters[c].levelDB > MeterBallistics.floorDB || masterMeters[c].holdDB > MeterBallistics.floorDB
         }

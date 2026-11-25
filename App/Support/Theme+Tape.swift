@@ -2,6 +2,8 @@ import AppKit
 
 extension Theme {
     static let timeline = canvas
+    /// Warnings that do not block: a side over its target, clipping, a cut tail.
+    static let warning = NSColor(hex: 0xF29D38)
 
     @MainActor static var accent: NSColor { AppSettings.shared.accentColor }
 

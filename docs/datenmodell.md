@@ -2,7 +2,11 @@
 
 ## Package
 
-A `.tape` package holds `project.json` (version 2) and an `Audio` folder with the recorded and rendered files. Imported files stay where they are (external sources) until Consolidate copies them in.
+A `.tape` package holds `project.json` and an `Audio` folder with the recorded and rendered files. Imported files stay where they are (external sources) until Consolidate copies them in.
+
+`project.json`'s `version` is the oldest format that holds everything in it (`ProjectFile.version(for:)`), so a document only needs a newer Tape when it uses something newer: 2 without a sequence, 3 with one, 4 once a row has a pre-master or the switch is on Pre-master (`ProjectFile.latestVersion` is 4).
+
+A build never saves over a document it does not fully know (`TapePackage.open`, `ProjectFile.NewerDocument`): a `version` above `latestVersion`, or any field the build would drop. Fields are compared by decoding the file, encoding it again and comparing the key paths of both (`ProjectFile.unknownFields`; arrays as `[]`, the migrated `document.regions` ignored). Such a document opens and plays, the window says why it will not be saved ("not saved: newer document" in the title, an alert once), and `TapePackage.save` refuses, also when the file on disk became newer since it was opened.
 
 `project.json` has two parts: `document` (what is saved and undone) and `view` (where the window was, not undone).
 
@@ -15,6 +19,74 @@ A `.tape` package holds `project.json` (version 2) and an `Audio` folder with th
 - `master`: `gainDB`.
 
 All positions and lengths are frames at the session rate.
+
+## Sequence
+
+`document.sequence` (optional; only written when there is one):
+
+- `artist`, `album`, `defaultGap` (seconds a new entry starts with, 2.0), `sideTarget` (`kind`: `lp33`, `lp45` or `free`; `seconds`: 1200, 780, 1200, editable).
+- `items`: the rows in order. A track is stored inline as its entry's fields, a side break as `{"sideBreak": id}`. Breaks are rows of their own, so tracks move across sides by moving past them.
+- An entry: `id`, `file`, `title` (the file name without extension at first), `trimStart`, `trimEnd` (absent while untrimmed: the end follows the file), `fadeIn`/`fadeOut` (the same `Fade` as regions), `gap` (seconds after the track, signed; below 0 is not settable yet), `note`.
+- `file`: `path`, `bookmark`, `size`, `modified` (the stamp a changed file is recognized by), `sampleRate`, `channelCount`, `frameCount`, `bitDepth` (0 for lossy), `isFloat`.
+
+Trims and fade lengths are frames of the file at its own rate, so they stay right when the playback rate changes. The same file may be in the sequence twice. Nothing in the sequence ever writes to a source file.
+
+`view.sequence` (whether the Sequence view is shown), `view.sequencePlayhead` (its own playhead, frames at the playback rate) and `view.sequenceVersion` (`master` or `premaster`: the switch; absent means `master`) are view state. Match Loudness is not saved; it is off when a document opens.
+
+### Master and pre-master
+
+An entry's `file` is its master. `premaster` (absent without one, so older documents read unchanged) holds the optional second version of the same track:
+
+- `file`: a `SequenceFile` like the master's, with its own stamp, so changed, moved, missing and Locate work for it on their own.
+- `offset`: seconds; where the master's first sample lies in the pre-master, in time (so different rates need no conversion). Negative when the pre-master starts later than the master. Absent until found.
+- `confidence`: 0 to 1, how clear the automatic match was. Below `PremasterAlignment.clearConfidence` (0.5) the row is *not aligned*: the offset is kept but not used.
+- `setByHand`: written only when true (Align Pre-master…). An automatic run never overwrites such an offset, and neither replacing a file nor a change on disk clears it; only Find Again, taken, does.
+- `alignedVersions`: the master's and the pre-master's `contentID` (a hash of size, modification date, frames and rate, without the path, so a moved or located file is the same) the offset was found, set or confirmed for. When either differs, a found offset is matched again in the background and not used until then; an offset set by hand keeps playing but the row says "File changed, check alignment" (`TapeDocument.needsCheck`, status `.check`) until Confirm (`confirmAlignment`), a new offset set by hand, or Find Again.
+
+Add Pre-masters… scores every master against every file (`PremasterAlignment.score`, the coarse envelope match) and then proposes with `PremasterPairing.propose`:
+- Names (`PremasterPairing.names`): lowercased, cut before a whole word "master", "premaster", "pre-master", "pre master", "pre_master" or "mst" (each cut is a candidate, so a title holding such a word still matches). The last all-digit word before the cut, not the first word (a track number), is the revision; words between it and the version word are ignored. The title is reduced to letters and digits. `NameMatch` ranks `.same` (title and revision equal, or neither has one) over `.unknownRevision` over `.differentRevision`; titles pair on their longest shared candidate.
+- A file another master claims by `.same` name is not offered by sound. Two or more clear files for one master give `.candidates(n)`: nothing is chosen unless exactly one of them is a `.same` name match. One clear file is chosen as `.name`, `.differentRevision` or `.sound`. With none clear, the single best name match is chosen (it shows "not aligned"). Each file goes to one master, the higher score first.
+- After the choice each pair is matched finely, and `PremasterAlignment.sections` (5 s windows, correlation at the offset) with `differences` (sections below 0.6 × the median, merged) says where the two stop following each other.
+Nothing changes until Add (`TapeDocument.addPremasters`, one undo step, offsets and `alignedVersions` written so nothing aligns again).
+
+Title, trims, fades, gap and note belong to the row and apply to both versions. They stay stored as frames of the master; the pre-master gets them through the offset (`SequenceTake.premaster`): its range starts at `offset × rate + trimStart` (scaled to its rate) and is exactly as long as the master's played part. The master's first and last sample therefore define what of the pre-master can play at all: the pre-master's lead-in before the master's start and its tail after the master's end are left out of playback and export. Where the pre-master does not reach a trim edge, `SequenceTake.coverageWarnings` says so with the amount ("Pre-master starts 0.20 s after the trim start", "…, fade in not applied" or "…only partly applied"). Playback is silent there, and the export does not pad.
+
+Export Pre-master writes takes (`PremasterPlan.make(…, premaster:)`, `PremasterExportRow`). Without any pre-master in the sequence every row writes `SequenceTake.master`, as before. With one, every row must give `.take(SequenceTake.premaster)`, or the export is blocked with the row's reason (`PremasterSession.exportRow`: no pre-master, missing, not aligned, aligning, check, master missing). `PremasterPlan.version` says which; there is never a mix. `PremasterTrack.take` is what is written (`SequenceTrackReader(take:)`: its `range`, its fades, integers passed through), `master` the master as it is now. Checks, measurements and coverage warnings are about the written take, and lengths, the tracklist and `PremasterPlan.files` come from its range. The reference lists per track "Exported: the pre-master", the pre-master's and the master's path, size, date and format, the offset with "found (match score)" or "set by hand", the master's trimmed range and the range in the pre-master, plus any coverage warning.
+
+`PremasterAlignment.find` matches the two files' loudness envelopes (mono, 10 ms steps, in dB) over ±60 s by Pearson correlation, then refines on a 0.1 ms grid in up to four busy two-second stretches of the master. The confidence is the coarse correlation scaled down when another lag more than a second away comes close (a repeating song). Nothing is ever shifted, stretched or resampled. It runs in the background, one row at a time (`TapeDocument.alignPremasters`).
+
+Each version is measured on its own: `SequenceMeasurementKey(take:)` carries the pre-master's file version and range, and `spanStart`/`spanEnd` when the range reaches outside the file.
+
+For listening both versions play at once as two lanes of one `EditList` (`SequenceTimeline.laneRegions`, lanes `masterLane` and `premasterLane`, `comparing` both): the same regions at the same positions, the pre-master's read `offset × rate` later in its own source. The switch only changes which lane is heard (`PlaybackEngine.compareLane`, a 10 ms crossfade, as the version compare), so a switch while playing stays on the same sample. A row without an aligned pre-master puts its master into the pre-master lane too. Match Loudness turns every heard version down to the quietest of all versions, so both positions of the switch are at the same level.
+
+### Sides and files
+
+A side is the run of tracks up to the next break (`SequenceTimeline.sides`): its length is the tracks' played parts and the gaps between them, not the gap after its last track. The side target applies to every kind (`free` means minutes you set, not no target).
+
+The stored `file` is the stamp the sequence last accepted. When the Sequence view is shown (also on open) and whenever Tape becomes active, `SequenceFileState.check` compares it with the disk: another size or date is *changed* (the entry keeps the old stamp, so the row can say so, until the track has been played to its end), no file at the path or the bookmark is *missing*, and a file found through the bookmark at another path is *moved* (the path is updated quietly). Paths are compared after resolving symlinks, so `/tmp` and `/private/tmp` are one place. Replace File swaps `file` only.
+
+### Measurements
+
+`SequenceMeasurement.measure` reads exactly what an export writes (trimmed, faded, at the file's own rate, through `SequenceTrackReader`) and returns sample peak, true peak and integrated loudness (the same `Loudness` code as the meter), frames, rate, depth, channels, the number of places with 3 or more frames at full scale, the first and last sample, and the peak of the last 10 ms. They are kept in the package as a cache, `peaks/sequence-measurements.json`, keyed by `SequenceMeasurementKey` (file version, played range, both fades) and `SequenceMeasurement.version`: an edit that changes what plays gets a new key, older measurements are measured again. `SequenceChecks.run` turns them into warnings; only a missing file blocks (and, in the export, a side with mixed formats is left out).
+
+### Pre-master export
+
+`PremasterOptions` (tracks, sides, numbering by side, gaps only in the tracklist or as silence at the end of each track, track and side name patterns with `{nr}{artist}{album}{title}{side}`) are remembered in the app's settings, not in the document. `PremasterPlan.make` builds the file list, names (unsafe characters replaced, duplicates found case-insensitively), sides and blockers; `PremasterExporter` writes it:
+
+```
+YYMMDD-album-premaster-NN/            next free NN, never overwritten
+  YYMMDD-album-reference-NN.txt       for the user: every source path, size, date, trims, fades
+  artist-album-premaster/             the delivery
+    tracklist.txt
+    tracks/A1-...-premaster.wav
+    sides/side-A-premaster.wav
+```
+
+Everything is written into a hidden `.tape-premaster-<uuid>.partial` folder next to it, each file as `.name.partial` renamed when complete, and the folder takes its final name last; cancel or an error removes it. Integer sources are read as 32-bit integers (exact up to 32-bit), float and lossy sources as 32-bit float (a 64-bit float source is written as 64-bit but carries 32-bit precision), and written by `PremasterWAVWriter` at the source's depth: PCM for up to two channels, `WAVE_FORMAT_EXTENSIBLE` above, IEEE float (format 3 with a `fact` chunk) for float sources and for lossy ones. An untouched sample is the source's sample bit for bit; fades are computed in double precision and rounded once.
+
+### Playback
+
+`SequenceTimeline` lays the sequence out end to end at the playback rate, the rate most entries have (the earlier one on a tie): each track's trimmed part, then its gap, no gap after the last track. A file at another rate is converted for listening by the same resampling cache the timeline uses (`SourceLoader`, keyed by `SequenceFile.versionID`, a hash of path, size and modification date, so a file bounced again gets a new cache entry). Each slot becomes a `Region` with the entry's id, and the sequence plays as an `EditList` without tracks through `EditListRenderer` and `PlaybackEngine`, in stereo (mono feeds both sides): the same code that plays the magnetic timeline. Transitions start `transitionPreRoll` seconds (app setting, 10) before every track end but the last.
 
 ## Magnetic tracks and connected regions
 
@@ -48,6 +120,10 @@ Gap regions are silence. Their `sourceId` is reserved (`00000000-0000-0000-0000-
 4. The mix is scaled by the master gain.
 
 "Only" (single view, Option S) is playback state on the window, not part of the document: the shown track plays alone with its gain and pan, whatever mute and solo say, and the master applies. Export and stems ignore it.
+
+Version compare (the Compare view) is playback state too, not saved in the document apart from the view: the edit list carries the first four tracks as `compareTracks`. The playback producer renders each of them isolated, like "Only", side by side into one ring slot (one lane per version), and the render callback plays the lane `PlaybackEngine.compareLane` names. A switch takes effect at the next callback with a 10 ms linear crossfade between the two lanes at the same timeline frames, so it is heard at once rather than after the ring's ~64 ms of rendered audio. The meters read the lane that is heard. Export ignores it.
+
+A jump while playing (`play(from:speed:declick: true)`) fades the old audio still queued in the ring out over 5 ms and the new position in over 5 ms, so a locate or scrub doesn't click; a play from stopped starts on its first sample.
 
 Stems render one track alone with its gain and pan, without the master gain, solo ignored.
 

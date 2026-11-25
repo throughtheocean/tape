@@ -1,0 +1,110 @@
+# Sequence, step 1: mode, drop, reorder, remove, playback with gaps, next and previous transition.
+# Media: python3 scripts/selftest/make-sequence-media.py (twelve sines /tmp/tape-seq-01.wav to -12.wav,
+# track n at -(8 + 2n) dBFS and 13 + n s long; 05 is 44.1 kHz, 09 mono 16-bit). The loudness meter tells which track plays.
+wait 1
+key cmd+shift+r
+sequence log empty sequence view
+snapshot /tmp/tape-seq-empty.png
+
+# Twelve files dropped, in file order.
+sequence drop end /tmp/tape-seq-01.wav /tmp/tape-seq-02.wav /tmp/tape-seq-03.wav /tmp/tape-seq-04.wav /tmp/tape-seq-05.wav /tmp/tape-seq-06.wav /tmp/tape-seq-07.wav /tmp/tape-seq-08.wav /tmp/tape-seq-09.wav /tmp/tape-seq-10.wav /tmp/tape-seq-11.wav /tmp/tape-seq-12.wav
+sequence waitloaded
+sequence mute
+sequence log twelve dropped, rate 48000, 05 converted for listening
+sequence slots
+snapshot /tmp/tape-seq-twelve.png
+
+# Reorder by keyboard: 12 to the top with Option Up, then undo.
+sequence click 12
+key opt+up
+key opt+up
+sequence log 12 moved up twice, now row 10
+key cmd+z
+key cmd+z
+sequence log two undos, 12 back at the end
+# Up and Down move the selection, Shift extends it, Option moves the block.
+key up
+key up
+key shift+up
+sequence log 09 and 10 selected
+key opt+down
+sequence log 09 and 10 moved down one, after 11
+key cmd+z
+# Reorder by mouse: drag row 1 to before row 4, then a Finder drop before row 2.
+sequence click 1
+sequence drag 1 4
+sequence log 01 dragged to before 04
+key cmd+z
+sequence drop 2 /tmp/tape-seq-05.wav
+sequence waitloaded
+sequence log 05 dropped again before row 2, same file twice
+key delete
+sequence log the second 05 removed with Delete, its neighbour selected
+key cmd+z
+key cmd+z
+sequence log back to twelve, undo name
+key cmd+a
+sequence log all selected
+key esc
+sequence log none selected
+
+# Eleven transitions with one key, 10 s before each end (the default).
+key home
+sequence log at the start
+key right
+sequence log transition 1
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+sequence log transition 10
+key right
+sequence log transition 11
+key right
+sequence log a twelfth Right does nothing, the playhead stays
+key left
+sequence log Left goes back to transition 10
+key left
+key left
+sequence log transition 8
+key space
+sequence log stopped after the transitions
+
+# Playback through a gap: pre-roll 3 s, then 3 s of track 01, 2 s of gap, then track 02. Right starts playing.
+set transitionpreroll 3
+key home
+key right
+wait 1.5
+tick 1
+loudness in track 01 (-10)
+sequence log playing the end of 01
+wait 2.5
+tick 1
+sequence log in the gap after 01
+wait 2.5
+tick 1
+loudness in track 02 (-12, momentary)
+sequence log playing 02 after the gap
+snapshot /tmp/tape-seq-playing.png
+key space
+sequence log stopped
+
+# A click in a waveform plays from there; Space stops.
+sequence wave 7 0.5
+wait 1
+tick 1
+sequence log clicked in the middle of 07
+loudness playing 07 (-22, momentary)
+key space
+
+# Mode switch keeps each view's playhead.
+key cmd+shift+r
+sequence log back in single, sequence hidden
+key cmd+shift+r
+sequence log sequence again, its playhead kept
+quit

@@ -27,18 +27,23 @@ struct TransportPanel: View {
                     .foregroundStyle(editor.clickLocates ? Color.white : Color.primary)
             }
             .toggleStyle(.button)
-            .help(editor.clickLocates
-                  ? "Clicks in the timeline move the playhead (P). Remembered for each view."
-                  : "Clicks only select; the ruler or Option-click moves the playhead (P). Remembered for each view.")
+            .disabled(editor.sequenceMode)
+            .help(editor.compare
+                  ? (editor.clickLocates
+                     ? "Clicks in a waveform switch to that version and move the playhead; the header only switches (P)."
+                     : "Clicks only switch versions; the bar or Option-click moves the playhead (P).")
+                  : (editor.clickLocates
+                     ? "Clicks in the timeline move the playhead (P). Remembered for each view."
+                     : "Clicks only select; the ruler or Option-click moves the playhead (P). Remembered for each view."))
 
             Button("Split") { editor.blade() }
                 .font(.system(size: 11))
-                .disabled(editor.project.regions.isEmpty)
+                .disabled(editor.project.regions.isEmpty || editor.compare || editor.sequenceMode)
                 .help("Split the regions at the playhead, or at both edges of the marked range (Command B)")
 
             Button("Cut Out") { editor.removeRange(ripple: true) }
                 .font(.system(size: 11))
-                .disabled(!editor.canRemoveRange)
+                .disabled(!editor.canRemoveRange || editor.compare || editor.sequenceMode)
                 .help("Cut the marked audio out and close the gap (Delete). Drag inside a waveform to mark.")
 
             TimecodeReadout(clock: editor.clock, editor: editor)
@@ -51,14 +56,28 @@ struct TransportPanel: View {
 
             Spacer(minLength: 8)
 
-            Picker("", selection: $editor.multitrack) {
-                Text("Single").tag(false)
-                Text("Multi").tag(true)
+            Picker("", selection: Binding(get: { editor.viewMode }, set: { editor.viewMode = $0 })) {
+                Text("Single").tag(EditorController.ViewMode.single)
+                Text("Multi").tag(EditorController.ViewMode.multi)
+                Text("Compare").tag(EditorController.ViewMode.compare)
+                Text("Sequence").tag(EditorController.ViewMode.sequence)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Single or multitrack view (Shift Command M)")
+            .help("Single, multitrack, version compare or sequence view (Shift Command M, Shift Command C, Shift Command R)")
+
+            if editor.sequenceMode {
+                Picker("", selection: $editor.sequenceVersion) {
+                    Text("Master").tag(SequenceVersion.master)
+                    Text("Pre-master").tag(SequenceVersion.premaster)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("What the whole sequence plays and shows (V). Switching while playing stays on the beat. "
+                      + "Rows without an aligned pre-master play their master.")
+            }
 
             Picker("", selection: Binding(get: { editor.selectedTrackID },
                                           set: { editor.selectTrack($0, header: false); editor.revealSelectedLane() })) {
@@ -66,7 +85,7 @@ struct TransportPanel: View {
             }
             .labelsHidden()
             .frame(width: 120)
-            .disabled(document.project.tracks.count < 2)
+            .disabled(document.project.tracks.count < 2 || editor.compare || editor.sequenceMode)
             .help("Track shown in the single view")
 
             Toggle(isOn: $editor.onlyTrack) {
@@ -77,7 +96,7 @@ struct TransportPanel: View {
             }
             .toggleStyle(.button)
             .tint(Color(nsColor: Theme.accent))
-            .disabled(editor.multitrack)
+            .disabled(editor.multitrack || editor.compare || editor.sequenceMode)
             .help("Hear only the shown track (Option S). Playback only: mute, solo and export are not changed.")
 
             Toggle(isOn: Binding(get: { editor.selectedTrack.magnetic },
@@ -87,7 +106,7 @@ struct TransportPanel: View {
             }
             .toggleStyle(.button)
             .tint(Color(nsColor: Theme.accent))
-            .disabled(editor.multitrack)
+            .disabled(editor.multitrack || editor.compare || editor.sequenceMode)
             .help("Magnetic track (Shift Command G): no gaps, dragging reorders, trims ripple")
 
             Spacer(minLength: 8)
@@ -95,10 +114,12 @@ struct TransportPanel: View {
             Text(rateText)
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Color.tapeSecondary)
-                .help("Session rate")
+                .help(editor.sequenceMode ? "Playback rate of the sequence: the rate most tracks have. Others are converted for listening only."
+                      : "Session rate")
 
             ZoomSlider(zoom: editor.zoom, editor: editor)
                 .frame(width: 140)
+                .disabled(editor.sequenceMode)
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -106,6 +127,11 @@ struct TransportPanel: View {
     }
 
     private var rateText: String {
+        if editor.sequenceMode {
+            guard let rate = document.sequence.playbackRate else { return "No audio" }
+            let khz = rate / 1000
+            return (khz == khz.rounded() ? String(format: "%.0f kHz", khz) : String(format: "%.1f kHz", khz)) + "  Sequence"
+        }
         guard let rate = document.project.sessionRate else { return "No audio" }
         let khz = rate / 1000
         let rateString = khz == khz.rounded() ? String(format: "%.0f kHz", khz) : String(format: "%.1f kHz", khz)
@@ -131,7 +157,7 @@ private struct TimecodeReadout: View {
                 }
             }
         } label: {
-            Text(TimeFormat(display: settings.timeDisplay, frameRate: settings.frameRate, sampleRate: editor.sessionRate)
+            Text(TimeFormat(display: settings.timeDisplay, frameRate: settings.frameRate, sampleRate: editor.transportRate)
                 .string(clock.position))
                 .font(.system(size: 22, weight: .light).monospacedDigit())
                 .foregroundStyle(.white)

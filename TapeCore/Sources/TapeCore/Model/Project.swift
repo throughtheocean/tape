@@ -219,15 +219,18 @@ public struct Project: Equatable, Sendable {
     /// Never empty.
     public var tracks: [Track]
     public var master: Master
+    /// The running order of the Sequence view, apart from the timeline; nil until the first file is added.
+    public var sequence: TapeSequence?
 
     public init(sessionRate: Double? = nil, channelCount: Int = 2, sources: [SourceRef] = [], regions: [Region] = [],
-                tracks: [Track] = [], master: Master = Master()) {
+                tracks: [Track] = [], master: Master = Master(), sequence: TapeSequence? = nil) {
         self.sessionRate = sessionRate
         self.channelCount = channelCount
         self.sources = sources
         self.regions = regions
         self.tracks = tracks.isEmpty ? [Track(id: Track.firstID, name: "Track 1", color: 0)] : tracks
         self.master = master
+        self.sequence = sequence
         assignOrphans()
     }
 
@@ -275,7 +278,7 @@ public struct Project: Equatable, Sendable {
 }
 
 extension Project: Codable {
-    private enum Keys: String, CodingKey { case sessionRate, channelCount, sources, regions, tracks, master }
+    private enum Keys: String, CodingKey { case sessionRate, channelCount, sources, regions, tracks, master, sequence }
 
     /// A track as stored on disk: its fields plus its regions.
     private struct TrackFile: Codable {
@@ -299,6 +302,7 @@ extension Project: Codable {
         channelCount = try c.decode(Int.self, forKey: .channelCount)
         sources = try c.decode([SourceRef].self, forKey: .sources)
         master = try c.decodeIfPresent(Master.self, forKey: .master) ?? Master()
+        sequence = try c.decodeIfPresent(TapeSequence.self, forKey: .sequence)
         if let files = try c.decodeIfPresent([TrackFile].self, forKey: .tracks) {
             tracks = files.map { Track(id: $0.id, name: $0.name, color: $0.color, gainDB: $0.gainDB, pan: $0.pan,
                                        mute: $0.mute, solo: $0.solo, magnetic: $0.magnetic ?? false,
@@ -327,6 +331,7 @@ extension Project: Codable {
                       magneticStart: t.magnetic && t.magneticStart != 0 ? t.magneticStart : nil, regions: regions.filter { $0.trackId == t.id })
         }
         try c.encode(files, forKey: .tracks)
+        try c.encodeIfPresent(sequence, forKey: .sequence)
     }
 }
 
@@ -356,6 +361,14 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var amplitudeZoom: Double = 1
     /// Multitrack view instead of the single track view.
     public var multitrack = false
+    /// Version compare view: the first four tracks as squares, one heard at a time.
+    public var compare = false
+    /// Sequence view: the running order as a list.
+    public var sequence = false
+    /// Playhead of the sequence, in frames of its playback rate; `playhead` is the timeline's.
+    public var sequencePlayhead: Int64 = 0
+    /// What the sequence plays and shows: masters, or the pre-masters where rows have an aligned one.
+    public var sequenceVersion: SequenceVersion = .master
     /// The track the single view shows and recordings go to.
     public var selectedTrack: UUID?
     /// Lane height in the multitrack view, points.
@@ -369,7 +382,7 @@ public struct ViewState: Codable, Equatable, Sendable {
 
     private enum Keys: String, CodingKey {
         case playhead, range, loopEnabled, viewStart, samplesPerPoint, amplitudeZoom
-        case multitrack, selectedTrack, laneHeight, expandSelected, laneScroll
+        case multitrack, compare, sequence, sequencePlayhead, sequenceVersion, selectedTrack, laneHeight, expandSelected, laneScroll
     }
 
     /// Fields missing from older files keep their defaults.
@@ -382,6 +395,10 @@ public struct ViewState: Codable, Equatable, Sendable {
         samplesPerPoint = try c.decodeIfPresent(Double.self, forKey: .samplesPerPoint)
         amplitudeZoom = try c.decodeIfPresent(Double.self, forKey: .amplitudeZoom) ?? 1
         multitrack = try c.decodeIfPresent(Bool.self, forKey: .multitrack) ?? false
+        compare = try c.decodeIfPresent(Bool.self, forKey: .compare) ?? false
+        sequence = try c.decodeIfPresent(Bool.self, forKey: .sequence) ?? false
+        sequencePlayhead = try c.decodeIfPresent(Int64.self, forKey: .sequencePlayhead) ?? 0
+        sequenceVersion = try c.decodeIfPresent(SequenceVersion.self, forKey: .sequenceVersion) ?? .master
         selectedTrack = try c.decodeIfPresent(UUID.self, forKey: .selectedTrack)
         laneHeight = try c.decodeIfPresent(Double.self, forKey: .laneHeight) ?? 80
         expandSelected = try c.decodeIfPresent(Bool.self, forKey: .expandSelected) ?? false
@@ -391,15 +408,81 @@ public struct ViewState: Codable, Equatable, Sendable {
 
 /// On-disk shape of `project.json`.
 public struct ProjectFile: Codable, Equatable, Sendable {
+    /// Format of a document without a sequence; Tape 0.10 reads it.
     public static let currentVersion = 2
+    /// Format of a document with a sequence. Tape 0.10 refuses it rather than saving it back without the sequence.
+    public static let sequenceVersion = 3
+    /// Format of a document with pre-masters (or the switch on Pre-master). Builds that know only format 3 refuse it
+    /// rather than saving it back without them.
+    public static let premasterVersion = 4
+    /// The newest format this Tape reads.
+    public static let latestVersion = premasterVersion
 
     public var version: Int
     public var document: Project
     public var view: ViewState
 
     public init(document: Project, view: ViewState = ViewState()) {
-        self.version = Self.currentVersion
         self.document = document
         self.view = view
+        self.version = 0
+        self.version = Self.version(for: self)
+    }
+
+    /// The oldest format that holds everything in `file`, so older builds keep reading what they can.
+    public static func version(for file: ProjectFile) -> Int {
+        guard let sequence = file.document.sequence else { return currentVersion }
+        if sequence.entries.contains(where: { $0.premaster != nil }) || file.view.sequenceVersion != .master { return premasterVersion }
+        return sequenceVersion
+    }
+}
+
+/// A document this build must not save over: written in a newer format, or holding fields this build does not know
+/// (a newer build added them), which saving would drop.
+public struct NewerDocument: Error, Equatable, Sendable, LocalizedError {
+    public var version: Int
+    /// Key paths in `project.json` this build would not write back, e.g. `document.sequence.items[].premaster.fades`.
+    public var unknownFields: [String]
+
+    public var errorDescription: String? { message }
+
+    public var message: String {
+        if version > ProjectFile.latestVersion {
+            return "This document was saved by a newer Tape (format \(version); this build knows up to \(ProjectFile.latestVersion))."
+        }
+        let shown = unknownFields.prefix(3).joined(separator: ", ") + (unknownFields.count > 3 ? ", …" : "")
+        return "This document holds data this build of Tape does not know (\(shown)), saved by a newer build."
+    }
+}
+
+extension ProjectFile {
+    /// Keys older formats had that this build reads and then writes in another place (version 1 kept regions at the
+    /// top level of the document; they are on their tracks now).
+    static let migratedKeys: Set<String> = ["document.regions", "document.regions[]"]
+
+    /// What `data` holds that a decode and encode by this build would lose. Empty for a document this build knows.
+    public static func unknownFields(in data: Data) -> [String] {
+        guard let original = try? JSONSerialization.jsonObject(with: data),
+              let file = try? JSONDecoder().decode(ProjectFile.self, from: data),
+              let encoded = try? JSONEncoder().encode(file),
+              let again = try? JSONSerialization.jsonObject(with: encoded) else { return [] }
+        var before = Set<String>(), after = Set<String>()
+        keyPaths(original, "", into: &before)
+        keyPaths(again, "", into: &after)
+        let lost = before.subtracting(after).filter { path in !migratedKeys.contains { path == $0 || path.hasPrefix($0 + ".") } }
+        // Only the outermost unknown key of each branch.
+        return lost.filter { path in !lost.contains { path.hasPrefix($0 + ".") || path.hasPrefix($0 + "[]") } }.sorted()
+    }
+
+    private static func keyPaths(_ value: Any, _ path: String, into out: inout Set<String>) {
+        if let dict = value as? [String: Any] {
+            for (k, v) in dict where !(v is NSNull) {
+                let p = path.isEmpty ? k : path + "." + k
+                out.insert(p)
+                keyPaths(v, p, into: &out)
+            }
+        } else if let array = value as? [Any] {
+            for v in array { keyPaths(v, path + "[]", into: &out) }
+        }
     }
 }

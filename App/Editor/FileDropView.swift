@@ -17,7 +17,10 @@ final class FileDropView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func urls(_ info: NSDraggingInfo) -> [URL] {
+    private func urls(_ info: NSDraggingInfo) -> [URL] { Self.droppedFiles(info) }
+
+    /// Audio files and Tape projects on the drag pasteboard.
+    static func droppedFiles(_ info: NSDraggingInfo) -> [URL] {
         let all = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                       options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         return all.filter { url in

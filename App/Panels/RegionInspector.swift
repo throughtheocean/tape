@@ -189,3 +189,27 @@ struct EditSettings: View {
         .font(.system(size: 12))
     }
 }
+
+/// Settings of the Sequence view that belong to the app, not to one sequence.
+struct SequenceSettings: View {
+    @ObservedObject var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("LISTENING")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.tapeSecondary)
+            HStack {
+                Text("Transition pre-roll").foregroundStyle(Color.tapeSecondary)
+                Spacer()
+                Picker("", selection: $settings.transitionPreRoll) {
+                    ForEach(AppSettings.transitionPreRollChoices, id: \.self) { Text("\(Int($0)) s").tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 100)
+                .help("How far before a track's end Next and Previous Transition (Right and Left) start playing")
+            }
+        }
+        .font(.system(size: 12))
+    }
+}

@@ -173,7 +173,8 @@ public enum Exporter {
         while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
             addText(rest[..<open])
             let token = rest[rest.index(after: open)..<close]
-            if expand(token, name: "", index: 0, region: "", track: "", date: Date()) != nil {
+            if expand(token, name: "", index: 0, region: "", track: "", date: Date()) != nil
+                || PremasterNaming.tokens.contains(String(token)) {
                 out.append(.token(String(rest[open...close])))
             } else {
                 addText(rest[open...close])

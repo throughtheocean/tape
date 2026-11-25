@@ -20,6 +20,18 @@ final class SelfTest {
         self.app = app
     }
 
+    /// The byte range of a WAV file's data chunk.
+    static func dataRange(_ d: Data) -> Range<Int>? {
+        var i = d.startIndex + 12
+        while i + 8 <= d.endIndex {
+            let id = String(decoding: d[i..<i + 4], as: UTF8.self)
+            let size = Int(d[i + 4]) | Int(d[i + 5]) << 8 | Int(d[i + 6]) << 16 | Int(d[i + 7]) << 24
+            if id == "data" { return (i + 8)..<min(d.endIndex, i + 8 + size) }
+            i += 8 + size + size % 2
+        }
+        return nil
+    }
+
     func run() {
         Task { @MainActor in
             do {
@@ -60,7 +72,15 @@ final class SelfTest {
     // MARK: Commands
 
     private func execute(_ line: String) async throws {
-        let parts = line.split(separator: " ").map(String.init)
+        // Words split at spaces; "a quoted path" is one word.
+        var parts: [String] = [], word = "", quoted = false
+        for ch in line {
+            if ch == "\"" { quoted.toggle() } else if ch == " ", !quoted {
+                if !word.isEmpty { parts.append(word) }
+                word = ""
+            } else { word.append(ch) }
+        }
+        if !word.isEmpty { parts.append(word) }
         let args = Array(parts.dropFirst())
         guard let c = front, let command = parts.first else { return }
         let editor = c.editor
@@ -197,6 +217,10 @@ final class SelfTest {
             write("files in \(dir): \(names.count): \(names.joined(separator: ", "))")
         case "compare":
             compare(args, controller: c)
+        case "sequence":
+            try await sequence(args, controller: c)
+        case "versions":
+            versions(args, controller: c)
         case "header":
             header(args, controller: c)
         case "master":
@@ -319,9 +343,11 @@ final class SelfTest {
         case "snap": s.snapToZeroCrossing = args[1] == "on"
         case "clicksingle": s.clickLocatesSingle = args[1] == "on"
         case "clickmulti": s.clickLocatesMulti = args[1] == "on"
+        case "clickcompare": s.clickLocatesCompare = args[1] == "on"
         case "crossfade":
             if let ms = Double(args[1]) { s.crossfadeMs = ms } else { s.crossfadeCuts = args[1] == "on" }
         case "target": s.loudnessTarget = Double(args[1]) ?? 0
+        case "transitionpreroll": s.transitionPreRoll = Double(args[1]) ?? 10
         case "preroll": RecordController.shared.setPreRoll(Double(args[1]) ?? 10)
         case "container": RecordController.shared.setContainer(AudioContainer(rawValue: args[1]) ?? .wav)
         case "depth": s.recordSampleFormat = SampleFormat(rawValue: args[1]) ?? .int24
@@ -402,9 +428,11 @@ final class SelfTest {
         "space": " ", "delete": "\u{8}", "fwddelete": String(Character(UnicodeScalar(UInt16(NSDeleteFunctionKey))!)),
         "home": String(Character(UnicodeScalar(UInt16(NSHomeFunctionKey))!)),
         "end": String(Character(UnicodeScalar(UInt16(NSEndFunctionKey))!)),
-        "comma": ",", "period": ".", "esc": "\u{1b}",
+        "comma": ",", "period": ".", "esc": "\u{1b}", "return": "\r", "tab": "\t",
         "up": String(Character(UnicodeScalar(UInt16(NSUpArrowFunctionKey))!)),
         "down": String(Character(UnicodeScalar(UInt16(NSDownArrowFunctionKey))!)),
+        "left": String(Character(UnicodeScalar(UInt16(NSLeftArrowFunctionKey))!)),
+        "right": String(Character(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!)),
     ]
 
     private func key(_ spec: String, controller: MainWindowController) {
@@ -414,7 +442,7 @@ final class SelfTest {
         let mods = modifiers(parts.dropLast().joined(separator: "+"))
         let match: (NSMenuItem) -> Bool = { item in
             item.keyEquivalent.lowercased() == char
-                && item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]) == mods
+                && item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control, .function]) == mods
         }
         guard let item = findItem(NSApp.mainMenu, match) else {
             write("no menu item for key \(spec)")
@@ -675,6 +703,590 @@ final class SelfTest {
         }
     }
 
+    /// `versions drop <a|b|c|d|none> <file>...`: a Finder drop on that square (none: between the squares).
+    /// `versions click <a|b|c|d> [opt]`, `versions scrub <0...1>`: the mouse on a square or on the bar.
+    /// `versions wave <a|b|c|d> <0...1>`: a click in that square's waveform at that fraction of the length.
+    /// `versions log <label>`: which version is heard, by the editor, the engine and the playback list.
+    private func versions(_ args: [String], controller c: MainWindowController) {
+        let view = c.timeline.compareView
+        let e = c.editor
+        c.timeline.layoutSubtreeIfNeeded()
+        func slot(_ token: String) -> Int? { EditorController.compareLetters.firstIndex(of: token.uppercased()) }
+        func mouse(at p: NSPoint, mods: NSEvent.ModifierFlags = []) {
+            guard let window = c.window else { return }
+            let location = view.convert(p, to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: location, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            view.mouseDown(with: event(.leftMouseDown))
+            view.mouseUp(with: event(.leftMouseUp))
+        }
+        switch args.first {
+        case "drop" where args.count >= 3:
+            let urls = args.dropFirst(2).map { URL(fileURLWithPath: $0) }
+            write("versions drop accepted \(view.onDrop(urls, slot(args[1])))")
+        case "click" where args.count >= 2:
+            guard let n = slot(args[1]) else { return write("versions: no square \(args[1])") }
+            let square = view.squareRects()[n]
+            let opt = args.count > 2 && args[2] == "opt"
+            mouse(at: NSPoint(x: opt ? square.midX : square.minX + 20, y: opt ? square.maxY - 30 : square.minY + 20),
+                  mods: opt ? [.option] : [])
+        case "wave" where args.count >= 3:
+            guard let n = slot(args[1]) else { return write("versions: no square \(args[1])") }
+            let wave = view.waveRect(in: view.squareRects()[n])
+            mouse(at: NSPoint(x: wave.minX + wave.width * CGFloat(Double(args[2]) ?? 0), y: wave.midY))
+        case "mute":
+            e.playback.outputVolume = 0
+            write("versions output muted; meters still read what is played")
+        case "scrub" where args.count >= 2:
+            let bar = view.scrubRect.insetBy(dx: 12, dy: 0)
+            mouse(at: NSPoint(x: bar.minX + bar.width * CGFloat(Double(args[1]) ?? 0), y: view.scrubRect.midY))
+        case "log":
+            let list = e.playbackList()
+            let names = e.compareTracks.enumerated().map { i, t in
+                "\(EditorController.compareLetters[i])=\(t.name)(\(e.project.regions(onTrack: t.id).count))"
+            }
+            let heard = e.compareSlot.map { EditorController.compareLetters[$0] } ?? "none"
+            write("versions \(args.dropFirst().joined(separator: " ")): mode \(e.viewMode) heard \(heard) engine lane \(e.playback.compareLane) "
+                  + "list lanes \(e.playback.currentEditList.compareTracks.count)/\(list.compareTracks.count) tracks \(e.project.tracks.count) "
+                  + "\(names.joined(separator: " ")) playing \(e.isPlaying) playhead \(e.playhead) length \(e.documentLength) "
+                  + "compareView \(view.isHidden ? "hidden" : "shown") metal \(c.timeline.metalView.isHidden ? "hidden" : "shown") "
+                  + "undo '\(c.tapeDocument.undoManager.undoActionName)'")
+        default:
+            write("versions: bad arguments \(args)")
+        }
+    }
+
+    /// `sequence drop <row|end> <file>...`: a Finder drop before that row (1-based, counting side breaks).
+    /// `sequence click <row> [cmd|shift]`, `sequence drag <row> <before row|end>`: the mouse on a row's title.
+    /// `sequence wave <row> <0...1>`: a click in that row's waveform. `sequence waitloaded`, `sequence mute`.
+    /// `sequence log <label>`: order, selection, timeline and what plays.
+    private func sequence(_ args: [String], controller c: MainWindowController) async throws {
+        let view = c.timeline.sequenceView, list = view.list
+        let e = c.editor
+        c.timeline.layoutSubtreeIfNeeded()
+        view.refresh()
+        func rowIndex(_ token: String) -> Int? { token == "end" ? e.sequence.items.count : Int(token).map { $0 - 1 } }
+        func listRow(_ n: Int) -> SequenceListView.Row? { list.row(item: n) }
+        func title(_ n: Int) -> NSPoint? {
+            guard let r = listRow(n)?.rect else { return nil }
+            return NSPoint(x: SequenceColumns(width: list.bounds.width).title.lowerBound + 10, y: r.minY + 14)
+        }
+        func mouse(_ type: NSEvent.EventType, at p: NSPoint, mods: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+            guard let window = c.window else { return }
+            let event = NSEvent.mouseEvent(with: type, location: list.convert(p, to: nil), modifierFlags: mods,
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                           context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+            switch type {
+            case .leftMouseDown: list.mouseDown(with: event)
+            case .leftMouseDragged: list.mouseDragged(with: event)
+            default: list.mouseUp(with: event)
+            }
+        }
+        switch args.first {
+        case "drop" where args.count >= 3:
+            let urls = args.dropFirst(2).map { URL(fileURLWithPath: $0) }
+            write("sequence drop accepted \(view.onDrop(urls, rowIndex(args[1])))")
+        case "waitloaded":
+            for _ in 0..<600 {
+                let d = c.tapeDocument
+                let versions = Set(d.sequence.entries.map(\.file.versionID))
+                if d.sequenceLoading.isEmpty, versions.allSatisfy({ d.sequenceSources[$0] != nil || d.sequenceFailures[$0] != nil }) { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            view.refresh()
+        case "click" where args.count >= 2:
+            guard let n = rowIndex(args[1]), let p = title(n) else { return write("sequence: no row \(args[1])") }
+            let mods: NSEvent.ModifierFlags = args.count > 2 ? (args[2] == "cmd" ? .command : .shift) : []
+            mouse(.leftMouseDown, at: p, mods: mods)
+            mouse(.leftMouseUp, at: p, mods: mods)
+        case "drag" where args.count >= 3:
+            guard let n = rowIndex(args[1]), let from = title(n), let to = rowIndex(args[2]) else {
+                return write("sequence: bad drag \(args)")
+            }
+            let y = listRow(to).map { $0.rect.minY + 2 } ?? (list.rows.last?.rect.maxY ?? 0) + 4
+            mouse(.leftMouseDown, at: from)
+            mouse(.leftMouseDragged, at: NSPoint(x: from.x, y: from.y + (y > from.y ? 8 : -8)))
+            mouse(.leftMouseDragged, at: NSPoint(x: from.x, y: y))
+            mouse(.leftMouseUp, at: NSPoint(x: from.x, y: y))
+        case "wave" where args.count >= 3:
+            guard let n = rowIndex(args[1]), let row = listRow(n) else { return write("sequence: no row \(args[1])") }
+            let wave = list.waveRect(in: row.rect)
+            let p = NSPoint(x: wave.minX + wave.width * CGFloat(Double(args[2]) ?? 0), y: wave.midY)
+            mouse(.leftMouseDown, at: p)
+            mouse(.leftMouseUp, at: p)
+        case "mute":
+            e.playback.outputVolume = 0
+            write("sequence output muted")
+        case "log":
+            let seq = e.sequence, t = e.sequenceTimeline
+            let numbers = seq.numbers(bySide: true)
+            let order = seq.items.map { item in item.entry.map { "\(numbers[$0.id] ?? "?"):\($0.title)" } ?? "|break|" }
+            let selected = e.selectedSequenceRows.compactMap { id in seq.entry(id)?.title }
+            let playing = e.playingSequenceEntry.flatMap { seq.entry($0)?.title } ?? "none"
+            let slot = t.slotIndex(at: e.playhead).map { String($0 + 1) } ?? "gap"
+            let d = c.tapeDocument
+            write("sequence \(args.dropFirst().joined(separator: " ")): mode \(e.viewMode) rows \(seq.items.count) "
+                  + "order [\(order.joined(separator: " "))] selected [\(selected.joined(separator: " "))] "
+                  + String(format: "rate %.0f length %.3f s slots %d playhead %.3f s in slot %@ playing '%@' isPlaying %@ ",
+                           t.rate, Double(t.length) / max(t.rate, 1), t.slots.count, Double(e.playhead) / max(t.rate, 1),
+                           slot, playing, e.isPlaying ? "yes" : "no")
+                  + "loaded \(d.sequenceSources.count) failed \(d.sequenceFailures.count) "
+                  + "view \(view.isHidden ? "hidden" : "shown") metal \(c.timeline.metalView.isHidden ? "hidden" : "shown") "
+                  + "undo '\(d.undoManager.undoActionName)'")
+        case "frames":
+            write("sequence frames: view \(view.frame) list \(list.frame) visible \(list.visibleRect) "
+                  + "row width \(list.rows.first?.rect.width ?? -1) superview \(list.superview?.frame ?? .zero)")
+        case "slots":
+            let t = e.sequenceTimeline
+            for s in t.slots {
+                write(String(format: "slot %d at %.3f s length %.3f s gap after %.3f s source in %d of %d",
+                             s.index + 1, Double(s.position) / t.rate, Double(s.length) / t.rate, Double(s.gapAfter) / t.rate,
+                             s.sourceIn, s.sourceFrames))
+            }
+        default:
+            try await sequenceSteps(args, controller: c, mouse: mouse, row: { rowIndex($0).flatMap(listRow) })
+        }
+    }
+
+    /// Steps 2 to 4 of the Sequence view.
+    /// `sequence sides`: the list as shown, side headers and tracks with their numbers and export names.
+    /// `sequence title <row> <text>`: double click the title and type; `sequence fieldkey tab|backtab|return|esc`.
+    /// `sequence handle <row> trimStart|trimEnd|fadeIn|fadeOut|shapeIn|shapeOut <dx> [dy]`: drag a handle.
+    /// `sequence gapdrag <row> <dy>`, `sequence gaptype <row> <text>`: change a gap by dragging or typing.
+    /// `sequence entry <row>`: a track's trims, fades, gap, note, file state and measurement.
+    /// `sequence measured`: waits for every measurement, then the numbers and checks per track.
+    /// `sequence premaster <folder> [tracks] [sides] [plain] [silence]`: Export Pre-master into the folder.
+    /// `sequence reopen`: save, close and open the document again. `sequence replace <row> <file>`.
+    private func sequenceSteps(_ args: [String], controller c: MainWindowController,
+                               mouse: (NSEvent.EventType, NSPoint, NSEvent.ModifierFlags, Int) -> Void,
+                               row: (String) -> SequenceListView.Row?) async throws {
+        let list = c.timeline.sequenceView.list
+        let e = c.editor, d = c.tapeDocument
+        switch args.first {
+        case "sides":
+            let seq = e.sequence, t = e.sequenceTimeline
+            let target = SequenceView.clock(Int64(seq.sideTarget.seconds * t.rate), rate: t.rate)
+            for r in list.rows {
+                switch r.kind {
+                case let .side(summary):
+                    guard let s = summary else { write("  (side break without tracks)"); continue }
+                    let over = Double(s.length) / t.rate > seq.sideTarget.seconds
+                    write("  Side \(s.letter) \(SequenceView.clock(s.length, rate: t.rate)) of \(target)\(over ? " OVER, orange" : "") "
+                          + String(format: "(%.3f s, %d tracks)", Double(s.length) / t.rate, s.entryIDs.count))
+                case let .track(entry):
+                    write("    \(r.number) \(entry.title)  ->  \(list.exportName(for: entry.id) ?? "?")")
+                }
+            }
+        case "title" where args.count >= 3:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            let p = NSPoint(x: list.titleRect(in: r.rect).minX + 12, y: r.rect.minY + 14)
+            mouse(.leftMouseDown, p, [], 1)
+            mouse(.leftMouseUp, p, [], 1)
+            mouse(.leftMouseDown, p, [], 2)
+            mouse(.leftMouseUp, p, [], 2)
+            guard list.editing == .title(id) else { return write("sequence: title field did not open") }
+            for (i, word) in args.dropFirst(2).enumerated() {
+                list.field.stringValue = (i == 0 ? "" : list.field.stringValue + " ") + word
+                list.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: list.field))
+            }
+            write("sequence typing '\(list.field.stringValue)': export name now \(list.exportName(for: id) ?? "?")")
+        case "fieldkey" where args.count >= 2:
+            let selectors: [String: Selector] = ["tab": #selector(NSResponder.insertTab(_:)), "backtab": #selector(NSResponder.insertBacktab(_:)),
+                                                 "return": #selector(NSResponder.insertNewline(_:)), "esc": #selector(NSResponder.cancelOperation(_:))]
+            guard let sel = selectors[args[1]] else { return write("sequence: bad key \(args[1])") }
+            _ = list.control(list.field, textView: NSTextView(), doCommandBy: sel)
+            write("sequence field \(args[1]): editing \(String(describing: list.editing))")
+        case "handle" where args.count >= 4:
+            guard let r = row(args[1]) else { return write("sequence: no row \(args[1])") }
+            let names: [String: SequenceListView.Handle] = ["trimStart": .trimStart, "trimEnd": .trimEnd, "fadeIn": .fade(.fadeIn),
+                                                            "fadeOut": .fade(.fadeOut), "shapeIn": .shape(.fadeIn), "shapeOut": .shape(.fadeOut)]
+            guard let h = names[args[2]], let p = list.handlePoints(r)[h] else { return write("sequence: no handle \(args[2])") }
+            let dx = CGFloat(Double(args[3]) ?? 0), dy = CGFloat(Double(args.count > 4 ? args[4] : "0") ?? 0)
+            let mods: NSEvent.ModifierFlags = args[2].hasPrefix("shape") ? .option : []
+            mouse(.leftMouseDown, p, mods, 1)
+            mouse(.leftMouseDragged, NSPoint(x: p.x + dx / 2, y: p.y + dy / 2), mods, 1)
+            mouse(.leftMouseDragged, NSPoint(x: p.x + dx, y: p.y + dy), mods, 1)
+            mouse(.leftMouseUp, NSPoint(x: p.x + dx, y: p.y + dy), mods, 1)
+            write("sequence dragged \(args[2]) of row \(args[1]) by \(dx), \(dy); undo '\(d.undoManager.undoActionName)'")
+        case "gapdrag" where args.count >= 3:
+            guard let r = row(args[1]) else { return write("sequence: no row \(args[1])") }
+            let g = list.gapRect(in: r.rect)
+            let p = NSPoint(x: g.maxX - 20, y: g.midY), dy = CGFloat(Double(args[2]) ?? 0)
+            mouse(.leftMouseDown, p, [], 1)
+            mouse(.leftMouseDragged, NSPoint(x: p.x, y: p.y + dy / 2), [], 1)
+            mouse(.leftMouseDragged, NSPoint(x: p.x, y: p.y + dy), [], 1)
+            mouse(.leftMouseUp, NSPoint(x: p.x, y: p.y + dy), [], 1)
+        case "gaptype" where args.count >= 3:
+            guard let r = row(args[1]) else { return write("sequence: no row \(args[1])") }
+            let g = list.gapRect(in: r.rect)
+            let p = NSPoint(x: g.maxX - 20, y: g.midY)
+            mouse(.leftMouseDown, p, [], 2)
+            mouse(.leftMouseUp, p, [], 2)
+            guard case .gap = list.editing else { return write("sequence: gap field did not open") }
+            list.field.stringValue = args[2]
+            _ = list.control(list.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        case "entry" where args.count >= 2:
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no track \(args[1])") }
+            let f = d.currentFile(entry)
+            let state: String
+            switch e.fileState(entry) {
+            case .missing: state = "missing"
+            case let .changed(now): state = "changed, now \(now.frameCount) frames"
+            default: state = "ok"
+            }
+            write("sequence entry \(r.number) '\(entry.title)': trim \(entry.trimStart)...\(entry.trimEnd.map(String.init) ?? "end") of \(f.frameCount) "
+                  + "fade in \(entry.fadeIn.length) \(entry.fadeIn.shape.displayName) blend \(String(format: "%.2f", entry.fadeIn.blend)) "
+                  + "fade out \(entry.fadeOut.length) \(entry.fadeOut.shape.displayName) gap \(entry.gap) note '\(entry.note)' "
+                  + "file \(f.fileName) \(state) endTrimPastEnd \(entry.endTrimPastEnd(of: f)) zoom \(e.sequenceZoom.map { $0.atEnd ? "end" : "start" } ?? "none")")
+        case "measured":
+            for _ in 0..<1200 {
+                if e.sequence.entries.allSatisfy({ d.sequenceMeasurement(for: $0, e.shownVersion($0)) != nil || d.isMissing($0) }),
+                   d.measurableTakes().allSatisfy({ d.sequenceMeasurements[SequenceMeasurementKey(take: $0)] != nil }) { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let issues = e.shownSequenceIssues(sides: true)
+            let gains = e.matchLoudness ? e.shownListeningGains() : [:]
+            let numbers = e.sequence.numbers(bySide: true)
+            for entry in e.sequence.entries {
+                let v = e.shownVersion(entry)
+                guard let m = d.sequenceMeasurement(for: entry, v) else { write("  \(numbers[entry.id] ?? "") \(entry.title): not measured"); continue }
+                write(String(format: "  %@ %@ (%@): %.1f LUFS %.1f dBTP %.2f dBFS clip %d len %.3f s %@ heard %+.1f dB", numbers[entry.id] ?? "",
+                             entry.title, v.title, m.integratedLUFS, m.truePeakDB, m.samplePeakDB, m.clipRuns, m.seconds,
+                             SequenceChecks.fullFormatText(e.shownFile(entry)), gains[entry.id] ?? 0))
+            }
+            for issue in issues { write("  check: \(issue.text)\(issue.blocks ? " (blocks)" : "")") }
+            write("sequence measured: \(d.sequenceMeasurements.count) cached, match loudness \(e.matchLoudness ? "on" : "off")")
+        case "premaster" where args.count >= 2:
+            let folder = URL(fileURLWithPath: args[1])
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var o = PremasterOptions()
+            let flags = Set(args.dropFirst(2))
+            if flags.contains("tracks") || flags.contains("sides") {
+                o.tracks = flags.contains("tracks")
+                o.sides = flags.contains("sides")
+            }
+            o.numberBySide = !flags.contains("plain")
+            o.gapMode = flags.contains("silence") ? .silenceAtEnd : .tracklistOnly
+            o.remember()
+            c.exportDestination = folder
+            c.presentPremasterExport()
+            guard let session = c.premasterSession else { return write("sequence: no pre-master sheet") }
+            session.folder = folder
+            write("premaster plan: \(session.plan.fileList.count) files into \(session.folderPreview), can export \(session.plan.canExport)")
+            write("  exports \(session.plan.version == .premaster ? "pre-masters" : "masters")")
+            for b in session.plan.blockers { write("  blocks: \(b)") }
+            for i in session.plan.issues where i.kind == .coverage { write("  short: \(i.text)") }
+            for s in session.plan.sides where s.blockedReason != nil { write("  side \(s.letter) not written: \(s.blockedReason!)") }
+            for f in session.plan.fileList { write("  \(f)") }
+            if flags.contains("snapshot") {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                snapshot(c, to: "/tmp/tape-premaster.png")
+            }
+            guard session.plan.canExport else {
+                c.closePremasterSheet()
+                c.exportDestination = nil
+                return
+            }
+            c.runPremasterExport()
+            for _ in 0..<2400 {
+                if c.premasterSession == nil || session.isExporting == false && !session.status.isEmpty && session.status != "Exporting" { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            c.exportDestination = nil
+            write("premaster: \(session.status)")
+            guard let out = c.lastPremasterFolder else { return }
+            write("premaster folder \(out.lastPathComponent)")
+            let fm = FileManager.default
+            let files = (fm.enumerator(atPath: out.path)?.allObjects as? [String] ?? []).sorted()
+            for f in files where !f.hasSuffix("/") {
+                let url = out.appendingPathComponent(f)
+                var isDir: ObjCBool = false
+                fm.fileExists(atPath: url.path, isDirectory: &isDir)
+                if isDir.boolValue { continue }
+                if f.hasSuffix(".wav"), let info = try? SequenceFile.read(url) {
+                    write(String(format: "  %@  %lld frames  %.3f s  %@", f, info.frameCount, Double(info.frameCount) / info.sampleRate,
+                                 SequenceChecks.fullFormatText(info)))
+                } else {
+                    write("  \(f)")
+                }
+            }
+            let plan = session.plan
+            let delivery = out.appendingPathComponent(plan.deliveryName)
+            let sides = e.sequenceTimeline.sides(e.sequence)
+            for side in plan.writtenSides {
+                guard let info = try? SequenceFile.read(delivery.appendingPathComponent("sides").appendingPathComponent(side.fileName)) else {
+                    write("  side \(side.letter): file not readable")
+                    continue
+                }
+                let listed = sides.first { $0.letter == side.letter }.map { Double($0.length) / e.sequenceTimeline.rate } ?? -1
+                write(String(format: "  side %@: %lld frames = %.3f s, plan %lld frames, list header %.3f s: %@", side.letter, info.frameCount,
+                             Double(info.frameCount) / info.sampleRate, side.length, listed,
+                             info.frameCount == side.length && abs(Double(info.frameCount) / info.sampleRate - listed) < 0.001 ? "match" : "MISMATCH"))
+            }
+            let referenceURL = (try? fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil))?.first { $0.pathExtension == "txt" }
+            let reference = referenceURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+            let tracklist = (try? String(contentsOf: delivery.appendingPathComponent("tracklist.txt"), encoding: .utf8)) ?? ""
+            guard plan.version == .premaster else {
+                let paths = Set(plan.tracks.map(\.file.path))
+                let listedPaths = paths.filter { reference.contains("Source:      \($0)\n") }
+                write("  reference \(referenceURL?.lastPathComponent ?? "missing") lists \(listedPaths.count) of \(paths.count) source paths")
+                write("  tracklist first line: \(tracklist.split(separator: "\n").first ?? "")")
+                return
+            }
+            let pres = plan.tracks.filter { reference.contains("Pre-master:  \($0.file.path)\n") }.count
+            let masters = plan.tracks.filter { reference.contains("Master:      \($0.master.path)\n") }.count
+            let offsets = reference.components(separatedBy: "\n").filter { $0.contains("Offset:") }
+            write("  reference \(referenceURL?.lastPathComponent ?? "missing") lists \(pres) of \(plan.tracks.count) pre-master paths, "
+                  + "\(masters) master paths, \(offsets.count) offsets; tracklist first line: \(tracklist.split(separator: "\n").first ?? "")")
+            for line in offsets.prefix(3) { write("   " + line) }
+            for t in plan.tracks {
+                let url = delivery.appendingPathComponent("tracks").appendingPathComponent(t.fileName)
+                guard let w = try? SequenceFile.read(url) else { write("  \(t.number): not readable"); continue }
+                let played = t.entry.playedRange(frameCount: t.master.frameCount)
+                let masterSeconds = Double(played.length) / t.master.sampleRate
+                let (fi, fo) = t.take.fadeLengths
+                let bpf = w.channelCount * w.bitDepth / 8
+                let n = Int(t.length - fi - fo)
+                var same = false
+                if let wd = try? Data(contentsOf: url), let sd = try? Data(contentsOf: t.file.resolvedURL()),
+                   let wc = Self.dataRange(wd), let sc = Self.dataRange(sd) {
+                    let ws = wc.lowerBound + Int(fi) * bpf, ss = sc.lowerBound + Int(t.range.start + fi) * bpf
+                    same = ws + n * bpf <= wc.upperBound && ss + n * bpf <= sc.upperBound
+                        && wd[ws..<ws + n * bpf] == sd[ss..<ss + n * bpf]
+                }
+                let line: String
+                if let r = try? PremasterAlignment.match(PremasterAlignment.envelope(t.master.resolvedURL()), PremasterAlignment.envelope(url)) {
+                    let expected = -Double(played.start) / t.master.sampleRate
+                    line = String(format: "offset to master %+.4f s (expected %+.4f, error %.3f ms, score %.2f)", r.offset, expected,
+                                  abs(r.offset - expected) * 1000, r.confidence)
+                } else { line = "offset not found" }
+                write(String(format: "  %@ %@: %.4f s, master's played part %.4f s (%.3f ms); %d frames outside the fades identical to the pre-master: %@; %@%@",
+                             t.number, t.entry.title, Double(w.frameCount) / w.sampleRate, masterSeconds,
+                             abs(Double(w.frameCount) / w.sampleRate - masterSeconds) * 1000, n, same ? "yes" : "NO", line,
+                             t.take.coverageWarnings.isEmpty ? "" : "; short: " + t.take.coverageWarnings.joined(separator: ", ")))
+            }
+        case "replace" where args.count >= 3:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            e.replaceSequenceFile(id, with: URL(fileURLWithPath: args[2]))
+            write("sequence replaced row \(args[1]); undo '\(d.undoManager.undoActionName)'")
+        case "checkfiles":
+            d.checkSequenceFiles()
+            write("sequence files checked")
+        case "target" where args.count >= 3:
+            let kind = SideTarget.Kind(rawValue: args[1]) ?? .free
+            let minutes = Double(args[2]) ?? kind.standardSeconds / 60
+            d.editSequence("Side Target") { $0.sideTarget = SideTarget(kind: kind, seconds: minutes * 60) }
+            write("sequence side target \(kind.title) \(minutes) min")
+        case "testfile" where args.count >= 3 && args[1] == "write":
+            // testfile write <path> <seconds>: a new bounce of a test file (48 kHz 24-bit stereo sine at -20 dBFS).
+            let url = URL(fileURLWithPath: args[2])
+            let frames = Int((Double(args.count > 3 ? args[3] : "5") ?? 5) * 48000)
+            let w = try PremasterWAVWriter(url: url, sampleRate: 48000, bitDepth: 24, isFloat: false, channels: 2)
+            let wave = (0..<frames).map { sin(Double($0) * 2 * .pi / 120) * 0.1 }
+            try w.write([wave, wave], count: frames)
+            try w.finish()
+            write("test file \(url.lastPathComponent) written, \(frames) frames")
+        case "samedata" where args.count >= 3:
+            // samedata <written.wav> <source.wav> [skip frames]: the data chunks byte for byte, the source from `skip` on.
+            func chunk(_ path: String) -> Data? {
+                guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)), let r = Self.dataRange(d) else { return nil }
+                return d[r]
+            }
+            // ".../LATEST/..." stands for the delivery folder of the last pre-master export.
+            func expand(_ path: String) -> String {
+                guard let r = path.range(of: "/LATEST/"), let folder = c.lastPremasterFolder,
+                      let inner = try? FileManager.default.contentsOfDirectory(atPath: folder.path).first(where: { !$0.hasSuffix(".txt") })
+                else { return path }
+                return folder.appendingPathComponent(inner).path + "/" + path[r.upperBound...]
+            }
+            guard let a = chunk(expand(args[1])), let b = chunk(expand(args[2])) else { return write("samedata: cannot read \(expand(args[1]))") }
+            let same = a.count == b.count && a.elementsEqual(b)
+            let firstDiff = zip(a, b).enumerated().first { $0.element.0 != $0.element.1 }?.offset
+            write("samedata \((args[1] as NSString).lastPathComponent) vs \((args[2] as NSString).lastPathComponent): "
+                  + "\(a.count) and \(b.count) bytes, \(same ? "IDENTICAL" : "differ\(firstDiff.map { " from byte \($0)" } ?? " in length")")")
+        case "testfile" where args.count >= 4 && args[1] == "move":
+            try? FileManager.default.removeItem(atPath: args[3])
+            try FileManager.default.moveItem(atPath: args[2], toPath: args[3])
+            write("test file moved to \(args[3])")
+        case "testfile" where args.count >= 4 && args[1] == "copy":
+            try? FileManager.default.removeItem(atPath: args[3])
+            try FileManager.default.copyItem(atPath: args[2], toPath: args[3])
+            write("test file copied to \(args[3])")
+        case "testfile" where args.count >= 3 && args[1] == "touch":
+            // Written again, a second later: a new bounce as far as size and date tell.
+            let data = try Data(contentsOf: URL(fileURLWithPath: args[2]))
+            try data.write(to: URL(fileURLWithPath: args[2]))
+            let date = Date().addingTimeInterval(2)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: args[2])
+            write("test file rewritten: \((args[2] as NSString).lastPathComponent)")
+        case "reopen":
+            guard let app else { return }
+            let before = e.sequence
+            let reopened = try app.reopen(c)
+            reopened.window?.makeKeyAndOrderFront(nil)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            reopened.timeline.layoutSubtreeIfNeeded()
+            reopened.timeline.sequenceView.refresh()
+            write("sequence reopened: mode \(reopened.editor.viewMode), same sequence \(reopened.editor.sequence == before), "
+                  + "\(reopened.editor.sequence.entries.count) tracks, \(reopened.editor.sequence.sides.count) sides, "
+                  + "switch \(reopened.editor.sequenceVersion.title)")
+        default:
+            try await premasterSteps(args, controller: c, row: row)
+        }
+    }
+
+    /// Master and pre-master per track.
+    /// `sequence setpre <row> <file>`: the file becomes the row's pre-master (as Set as Pre-master after a drop).
+    /// `sequence aligned [truth.json]`: waits for every alignment, then each row's offset, match and status; with a
+    /// truth file (master file name to offset in seconds) also the error and whether it is within 1 ms.
+    /// `sequence lanes [label]`: what plays now and how far apart the two lanes are where the playhead is.
+    /// `sequence status`: each row's status line as drawn.
+    private func premasterSteps(_ args: [String], controller c: MainWindowController,
+                                row: (String) -> SequenceListView.Row?) async throws {
+        let e = c.editor, d = c.tapeDocument
+        let numbers = e.sequence.numbers(bySide: true)
+        switch args.first {
+        case "setpre" where args.count >= 3:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            e.setPremaster(id, url: URL(fileURLWithPath: args[2]))
+            write("sequence pre-master of row \(args[1]): \((args[2] as NSString).lastPathComponent); undo '\(d.undoManager.undoActionName)'")
+        case "aligned":
+            let started = Date()
+            for _ in 0..<2400 {
+                if d.aligningEntry == nil, !e.sequence.entries.contains(where: d.needsAlignment) { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            write(String(format: "sequence aligned after %.1f s", Date().timeIntervalSince(started)))
+            var truth: [String: Double] = [:]
+            if args.count > 1, let data = FileManager.default.contents(atPath: args[1]),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for (k, v) in json { if let n = v as? Double { truth[k] = n } else if let o = v as? [String: Any], let n = o["offset"] as? Double { truth[k] = n } }
+            }
+            var within = 0, compared = 0, worst = 0.0
+            for entry in e.sequence.entries {
+                let n = numbers[entry.id] ?? ""
+                guard let p = entry.premaster else { write("  \(n) \(entry.title): no pre-master"); continue }
+                let status: String
+                switch d.premasterStatus(entry) {
+                case .none: status = "none"
+                case .missing: status = "missing"
+                case .aligning: status = "aligning"
+                case .notAligned: status = "NOT ALIGNED"
+                case .check: status = "CHECK (file changed, set by hand)"
+                case let .aligned(_, byHand): status = byHand ? "aligned by hand" : "aligned"
+                }
+                var line = String(format: "  %@ %@: pre-master %@ offset %@ match %.2f %@", n, entry.title, p.file.fileName,
+                                  p.offset.map { String(format: "%+.5f s", $0) } ?? "none", p.confidence ?? -1, status)
+                if let t = truth[entry.file.fileName], let o = p.offset {
+                    let err = abs(o - t) * 1000
+                    compared += 1
+                    worst = max(worst, err)
+                    if err <= 1 { within += 1 }
+                    line += String(format: " truth %+.5f s error %.3f ms %@", t, err, err <= 1 ? "OK" : "OVER 1 ms")
+                }
+                if let take = d.take(entry, .premaster) {
+                    for w in take.coverageWarnings { line += " | \(w)" }
+                }
+                write(line)
+            }
+            if compared > 0 { write(String(format: "sequence alignment: %d of %d within 1 ms, worst %.3f ms", within, compared, worst)) }
+        case "lanes":
+            let list = e.sequenceList, rate = e.sequenceTimeline.rate
+            let at = e.isPlaying ? e.playback.position : e.playhead
+            let lanes = list.compareTracks
+            var lag = "single lane"
+            if lanes.count == 2 {
+                let n = Int(rate / 2), pad = Int(rate / 500)
+                let a = SampleBuffer(channelCount: 2, capacity: n), b = SampleBuffer(channelCount: 2, capacity: n)
+                let renderer = EditListRenderer()
+                renderer.render(list.isolating(lanes[0]), start: at, frames: n, into: a)
+                renderer.render(list.isolating(lanes[1]), start: at, frames: n, into: b)
+                let ma = Array(UnsafeBufferPointer(start: a.channels[0], count: n))
+                let mb = Array(UnsafeBufferPointer(start: b.channels[0], count: n))
+                if ma.contains(where: { $0 != 0 }), mb.contains(where: { $0 != 0 }) {
+                    let r = PremasterAlignment.correlations(Array(ma[pad..<(n - pad)]), mb, lags: 2 * pad + 1)
+                    let best = r.indices.max { r[$0] < r[$1] } ?? pad
+                    lag = String(format: "lanes apart %.3f ms (r %.3f)", Double(best - pad) / rate * 1000, r[best])
+                } else {
+                    lag = "silence in a lane here"
+                }
+            }
+            let playing = e.playingSequenceEntry.flatMap { id in e.sequence.entry(id) }
+            write(String(format: "sequence lanes %@: switch %@ engine lane %d playing %@ at %.3f s row '%@' hears %@, %@",
+                         args.dropFirst().joined(separator: " "), e.sequenceVersion.title, e.playback.compareLane,
+                         e.isPlaying ? "yes" : "no", Double(at) / max(rate, 1), playing?.title ?? "none",
+                         playing.map { e.shownVersion($0).title } ?? "-", lag))
+        case "align" where args.count >= 3:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            switch args[2] {
+            case "open": c.presentAlign(id)
+            case "nudge" where args.count > 3: c.alignSession?.nudge(ms: Double(args[3]) ?? 0)
+            case "set" where args.count > 3: c.alignSession?.setByHand((Double(args[3]) ?? 0) / 1000)
+            case "zoom" where args.count > 3: c.alignSession?.zoom(Int(args[3]) ?? 0)
+            case "find":
+                c.alignSession?.findAgain()
+                for _ in 0..<1200 where c.alignSession?.finding == true { try await Task.sleep(nanoseconds: 50_000_000) }
+            case "ok":
+                c.alignSession?.apply()
+                c.closeAlign()
+            case "cancel": c.closeAlign()
+            default: break
+            }
+            if let s = c.alignSession {
+                let m = s.match.map { String(format: "%+.4f ms score %.3f", $0.offset * 1000, $0.confidence) } ?? "none"
+                write(String(format: "sequence align %@: sheet offset %+.4f ms, button '%@', match %@, check %@", args[2],
+                             s.offset * 1000, s.applyTitle, m, s.needsCheck ? "yes" : "no"))
+            } else if let entry = e.sequence.entry(id), let p = entry.premaster {
+                write(String(format: "sequence align %@: closed; row offset %@ %@, status %@; undo '%@'", args[2],
+                             p.offset.map { String(format: "%+.4f ms", $0 * 1000) } ?? "none", p.setByHand ? "by hand" : "found",
+                             "\(d.premasterStatus(entry))", d.undoManager.undoActionName))
+            }
+        case "confirm" where args.count >= 2:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            c.rowAction(id, .confirm)
+            write("sequence confirm \(args[1]): status \(e.sequence.entry(id).map { "\(d.premasterStatus($0))" } ?? "?"); undo '\(d.undoManager.undoActionName)'")
+        case "tooltip" where args.count >= 2:
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
+            write("sequence tooltip \(args[1]): " + (c.timeline.sequenceView.list.toolTip(entry) ?? "none").replacingOccurrences(of: "\n", with: " | "))
+        case "addpre" where args.count >= 2:
+            switch args[1] {
+            case "ok", "cancel":
+                guard let sheet = c.pairingSession else { return write("sequence addpre: no sheet") }
+                if args[1] == "ok" { sheet.apply() }
+                c.closePairing()
+                write("sequence addpre \(args[1]): \(e.sequence.entries.filter { $0.premaster != nil }.count) rows with a pre-master; "
+                      + "undo '\(d.undoManager.undoActionName)'")
+            case "choose" where args.count >= 4:
+                guard let s = c.pairingSession, let r = row(args[2]), let id = r.itemID else { return write("sequence addpre: no sheet or row") }
+                s.choose(id, args[3] == "none" ? nil : s.files.first { $0.lastPathComponent == args[3] })
+                write("sequence addpre choose \(args[2]): \(args[3])")
+            default:
+                let started = Date()
+                c.presentPairing(args.dropFirst().map { URL(fileURLWithPath: $0) })
+                guard let s = c.pairingSession else { return write("sequence addpre: no sheet") }
+                for _ in 0..<6000 {
+                    let busy = s.searching || s.rows.contains { if case .aligning? = s.result($0) { return true } else { return false } }
+                    if !busy { break }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                write(String(format: "sequence addpre: %d files, paired in %.1f s, threshold %.2f", s.files.count,
+                             Date().timeIntervalSince(started), PremasterAlignment.clearConfidence))
+                for line in s.reportLines() { write("  " + line) }
+            }
+        case "status":
+            for entry in e.sequence.entries {
+                let issues = e.shownSequenceIssues().filter { $0.entryID == entry.id }.map(\.detail)
+                let versions = entry.premaster == nil ? "M" : "M P"
+                write("  \(numbers[entry.id] ?? "") \(entry.title) [\(versions)] shows \(e.shownVersion(entry).title) "
+                      + "\(SequenceChecks.fullFormatText(e.shownFile(entry))) checks: \(issues.joined(separator: "; "))")
+            }
+        default:
+            write("sequence: bad arguments \(args)")
+        }
+    }
+
     // MARK: State
 
     private func dump(_ c: MainWindowController, label: String) {
@@ -849,6 +1461,16 @@ final class SelfTest {
 
     private func snapshot(_ c: MainWindowController, to path: String) {
         guard let window = c.window, let content = window.contentView else { return }
+        if let sheet = window.attachedSheet {
+            // SwiftUI text does not draw through cacheDisplay; the window server's picture of the sheet does.
+            let sheetPath = (path as NSString).deletingPathExtension + "-sheet.png"
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(sheet.windowNumber)", sheetPath]
+            try? p.run()
+            p.waitUntilExit()
+            write("snapshot of the sheet \(sheetPath), status \(p.terminationStatus)")
+        }
         content.layoutSubtreeIfNeeded()
         let scale = window.backingScaleFactor
         let size = content.bounds.size
@@ -866,6 +1488,11 @@ final class SelfTest {
         drawView(content)
         let tl = c.timeline
         let metal = tl.metalView
+        if c.editor.compare || c.editor.sequenceMode {
+            guard let out = ctx.makeImage() else { return }
+            try? NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            return write("snapshot \(path)")
+        }
         if let image = tl.renderer?.snapshot(size: CGSize(width: metal.bounds.width * scale, height: metal.bounds.height * scale), scale: scale) {
             let r = metal.convert(metal.bounds, to: content)
             ctx.draw(image, in: CGRect(x: r.minX * scale, y: r.minY * scale, width: r.width * scale, height: r.height * scale))

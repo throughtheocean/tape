@@ -102,23 +102,160 @@ final class EditorController: ObservableObject {
     @Published var multitrack: Bool {
         didSet {
             guard oldValue != multitrack else { return }
-            if multitrack { onlyTrack = false }
+            if multitrack {
+                onlyTrack = false
+                compare = false
+                sequenceMode = false
+            }
             layoutChanged()
             revealSelectedLane()
         }
     }
+    /// Version compare view: the first `compareSlotCount` tracks as squares that all play, one of them heard.
+    @Published var compare: Bool {
+        didSet {
+            guard oldValue != compare else { return }
+            if compare {
+                multitrack = false
+                onlyTrack = false
+                sequenceMode = false
+                selection = []
+                if compareSlot == nil, let first = project.tracks.first { selectTrack(first.id, header: false) }
+            }
+            playback.setEditList(playbackList())
+            updateCompareLane()
+            layoutChanged()
+        }
+    }
     /// The track the single view shows, recordings go to and the inspector's Track section edits.
+    /// In the compare view, the version that is heard.
     @Published var selectedTrackID: UUID {
-        didSet { if onlyTrack, oldValue != selectedTrackID { playback.setEditList(playbackList()) } }
+        didSet {
+            guard oldValue != selectedTrackID else { return }
+            if onlyTrack { playback.setEditList(playbackList()) }
+            updateCompareLane()
+        }
     }
     /// "Only" in the single view: playback hears the shown track alone. Per window, not saved, not exported.
     @Published var onlyTrack = false {
         didSet { if oldValue != onlyTrack { playback.setEditList(playbackList()) } }
     }
 
-    /// The document's mix as playback hears it, isolated to the shown track while "Only" is on.
+    enum ViewMode: Hashable { case single, multi, compare, sequence }
+
+    var viewMode: ViewMode {
+        get { sequenceMode ? .sequence : compare ? .compare : multitrack ? .multi : .single }
+        set {
+            sequenceMode = newValue == .sequence
+            compare = newValue == .compare
+            multitrack = newValue == .multi
+        }
+    }
+
+    // MARK: Sequence
+
+    /// Sequence view: the running order as a list, played as one programme at its own rate with its own playhead.
+    @Published var sequenceMode: Bool {
+        didSet {
+            guard oldValue != sequenceMode else { return }
+            if isPlaying {
+                playhead = playback.position
+                playback.pause()
+                pendingScrub = nil
+                isPlaying = false
+                speed = 1
+            }
+            swap(&playhead, &otherPlayhead)
+            if sequenceMode {
+                multitrack = false
+                compare = false
+                onlyTrack = false
+                selection = []
+                document.checkSequenceFiles()
+            }
+            rebuildSequence()
+            configureEngineIfNeeded()
+            playback.setEditList(playbackList())
+            playback.locate(playhead)
+            updateLoop()
+            setPlayhead(min(playhead, transportLength), follow: false)
+            layoutChanged()
+            saveView()
+        }
+    }
+    /// Selected sequence rows (track and side break ids).
+    @Published var sequenceSelection: Set<UUID> = [] {
+        didSet {
+            guard oldValue != sequenceSelection else { return }
+            if loopEnabled, sequenceMode { updateLoop() }
+            needsDisplay?()
+        }
+    }
+    /// The sequence as playback lays it out; rebuilt on every document change.
+    private(set) var sequenceTimeline = SequenceTimeline.empty
+    private(set) var sequenceList = EditList.empty
+    /// The playhead of the mode not shown: the timeline's while the sequence is shown, else the sequence's.
+    private var otherPlayhead: Int64 = 0
+    /// The row a Shift click or Shift arrow extends from, and the row the arrows move from.
+    var sequenceAnchor: UUID?
+    var sequenceCursor: UUID?
+    /// A row's waveform zoomed to the first or last `SequenceZoom.seconds` of its track (S and E).
+    struct SequenceZoom: Equatable {
+        static let seconds = 15.0
+        var entryID: UUID
+        var atEnd: Bool
+    }
+    @Published var sequenceZoom: SequenceZoom?
+    /// Match Loudness: louder tracks turned down to the quietest one, for listening only.
+    @Published var matchLoudness = false {
+        didSet {
+            guard oldValue != matchLoudness else { return }
+            documentChanged()
+        }
+    }
+    /// Master or Pre-master: what the whole sequence plays and the rows show. Playback keeps running; the engine
+    /// crossfades to the other lane like the version compare.
+    @Published var sequenceVersion: SequenceVersion = .master {
+        didSet {
+            guard oldValue != sequenceVersion else { return }
+            updateCompareLane()
+            saveView()
+            needsDisplay?()
+        }
+    }
+    /// The track slot playback was in at the last display tick.
+    var lastPlayedSlot: Int?
+
+    static let compareSlotCount = PlaybackEngine.maxCompareLanes
+    static let compareLetters = ["A", "B", "C", "D"]
+
+    /// The tracks the compare squares show, top left to bottom right; fewer when the document has fewer tracks.
+    var compareTracks: [Track] { Array(project.tracks.prefix(Self.compareSlotCount)) }
+
+    /// Index of the heard version among the compare tracks, nil when the selected track is not one of them.
+    var compareSlot: Int? { compareTracks.firstIndex { $0.id == selectedTrackID } }
+
+    /// Compare: hear version `slot` (0 is A). Playback keeps running; the switch crossfades in about 10 ms.
+    func selectCompareSlot(_ slot: Int) {
+        guard compareTracks.indices.contains(slot) else { return }
+        selectTrack(compareTracks[slot].id, header: false)
+    }
+
+    private func updateCompareLane() {
+        if sequenceMode {
+            playback.compareLane = sequenceVersion == .premaster && !sequenceList.compareTracks.isEmpty ? 1 : 0
+        } else {
+            playback.compareLane = compareSlot ?? 0
+        }
+    }
+
+    /// The document's mix as playback hears it, isolated to the shown track while "Only" is on. The compare view
+    /// renders every version and the engine plays the selected one.
     func playbackList() -> EditList {
-        document.editList().isolating(onlyTrack && !multitrack ? selectedTrackID : nil)
+        if sequenceMode { return sequenceList }
+        let list = document.editList()
+        if compare { return list.comparing(compareTracks.map(\.id)) }
+        return list.isolating(onlyTrack && !multitrack ? selectedTrackID : nil)
     }
     /// A track header is selected: Delete removes the track and the inspector shows the track.
     @Published var headerFocused = false {
@@ -159,11 +296,15 @@ final class EditorController: ObservableObject {
         viewStart = v.viewStart
         samplesPerPoint = v.samplesPerPoint ?? 0
         amplitudeZoom = v.amplitudeZoom
+        sequenceVersion = v.sequenceVersion
         range = v.range
         loopEnabled = v.loopEnabled
-        playhead = v.playhead
+        sequenceMode = v.sequence
+        playhead = v.sequence ? v.sequencePlayhead : v.playhead
+        otherPlayhead = v.sequence ? v.playhead : v.sequencePlayhead
         clock.position = playhead
-        multitrack = v.multitrack
+        multitrack = v.multitrack && !v.compare && !v.sequence
+        compare = v.compare && !v.sequence
         selectedTrackID = v.selectedTrack.flatMap { document.project.track($0)?.id } ?? document.project.tracks[0].id
         laneHeight = v.laneHeight > 0 ? min(max(v.laneHeight, Self.minLaneHeight), Self.maxLaneHeight) : Self.defaultLaneHeight
         expandSelected = v.expandSelected
@@ -174,10 +315,23 @@ final class EditorController: ObservableObject {
                 DispatchQueue.main.async { self?.documentChanged() }
             }
             .store(in: &subscriptions)
+        // A new bounce is usually made in another app; coming back to Tape looks at the files again.
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self, self.sequenceMode || self.document.project.sequence != nil else { return }
+                self.document.checkSequenceFiles()
+            }
+            .store(in: &subscriptions)
+        if v.sequence { DispatchQueue.main.async { [weak self] in self?.document.checkSequenceFiles() } }
     }
 
     var documentLength: Int64 { document.project.length }
     var sessionRate: Double { document.sessionRate }
+    /// What the transport plays through: the sequence in the Sequence view, else the timeline.
+    var transportLength: Int64 { sequenceMode ? sequenceTimeline.length : documentLength }
+    var transportRate: Double { sequenceMode ? sequenceTimeline.rate : sessionRate }
+    /// Something to play in the current view.
+    var canPlay: Bool { sequenceMode ? document.sequence.playbackRate != nil : document.project.sessionRate != nil }
 
     // MARK: Document sync
 
@@ -186,9 +340,12 @@ final class EditorController: ObservableObject {
             selectedTrackID = document.project.tracks[0].id
             headerFocused = false
         }
+        if compare, compareSlot == nil { selectedTrackID = document.project.tracks[0].id }
+        rebuildSequence()
         layoutVersion += 1
         configureEngineIfNeeded()
         playback.setEditList(playbackList())
+        updateCompareLane()
         updateLoop()
         if samplesPerPoint <= 0, documentLength > 0 { fitAll() }
         clampView()
@@ -196,12 +353,71 @@ final class EditorController: ObservableObject {
         needsDisplay?()
     }
 
+    /// Lays the sequence out again and loads its files at the playback rate. Only the Sequence view loads them.
+    private func rebuildSequence() {
+        let sequence = document.sequence
+        guard sequenceMode, let rate = sequence.playbackRate else {
+            sequenceTimeline = .empty
+            sequenceList = .empty
+            sequenceSelection = sequenceSelection.filter { sequence.itemIndex($0) != nil }
+            return
+        }
+        let doc = document
+        doc.loadSequenceSources(rate: rate)
+        doc.measureSequence()
+        doc.alignPremasters()
+        sequenceTimeline = SequenceTimeline(sequence, rate: rate) { doc.currentFile($0) }
+        var sources: [UUID: SampleSource] = [:]
+        let loaded = doc.sequenceSources
+        func source(_ file: SequenceFile) -> UUID? {
+            let id = file.versionID
+            guard let s = loaded[id] else { return nil }
+            sources[id] = s.source
+            return id
+        }
+        let gains = sequenceListeningGains(.master), preGains = sequenceListeningGains(.premaster)
+        let withPremasters = sequence.entries.contains { doc.take($0, .premaster) != nil }
+        if withPremasters {
+            // Both versions render side by side; the switch picks the lane heard.
+            let regions = sequenceTimeline.laneRegions(sequence, master: { e in
+                guard !doc.isMissing(e), let id = source(doc.currentFile(e)) else { return nil }
+                return .init(sourceID: id, gainDB: gains[e.id] ?? 0)
+            }, premaster: { e in
+                guard let take = doc.take(e, .premaster), let id = source(take.file), let offset = e.premaster?.offset else { return nil }
+                return .init(sourceID: id, offset: offset, gainDB: preGains[e.id] ?? 0)
+            })
+            sequenceList = EditList(regions: regions, sources: sources, channelCount: 2,
+                                    tracks: [TrackMix(id: SequenceTimeline.masterLane), TrackMix(id: SequenceTimeline.premasterLane)])
+                .comparing([SequenceTimeline.masterLane, SequenceTimeline.premasterLane])
+        } else {
+            var regions = sequenceTimeline.regions(sequence) { e in
+                guard !doc.isMissing(e) else { return nil }
+                return source(doc.currentFile(e))
+            }
+            for i in regions.indices { regions[i].gainDB = gains[regions[i].id] ?? 0 }
+            sequenceList = EditList(regions: regions, sources: sources, channelCount: 2)
+        }
+        sequenceSelection = sequenceSelection.filter { sequence.itemIndex($0) != nil }
+    }
+
+    /// The version a row plays and shows now: the pre-master when the switch is on Pre-master and the row has an
+    /// aligned one, else its master.
+    func shownVersion(_ entry: SequenceEntry) -> SequenceVersion {
+        sequenceVersion == .premaster && document.take(entry, .premaster) != nil ? .premaster : .master
+    }
+
     private func configureEngineIfNeeded() {
-        guard let rate = document.project.sessionRate else { return }
-        let format = (rate, document.project.mixChannelCount)
+        let format: (Double, Int)
+        if sequenceMode {
+            guard let rate = document.sequence.playbackRate else { return }
+            format = (rate, 2)
+        } else {
+            guard let rate = document.project.sessionRate else { return }
+            format = (rate, document.project.mixChannelCount)
+        }
         if let configuredFormat, configuredFormat == format { return }
         do {
-            try playback.configure(sessionRate: rate, channelCount: format.1)
+            try playback.configure(sessionRate: format.0, channelCount: format.1)
             playback.locate(playhead)
             configuredFormat = format
         } catch {
@@ -211,13 +427,17 @@ final class EditorController: ObservableObject {
 
     func saveView() {
         var v = document.view
-        v.playhead = playhead
+        v.playhead = sequenceMode ? otherPlayhead : playhead
+        v.sequencePlayhead = sequenceMode ? playhead : otherPlayhead
+        v.sequence = sequenceMode
         v.range = range
         v.loopEnabled = loopEnabled
         v.viewStart = viewStart
         v.samplesPerPoint = samplesPerPoint > 0 ? samplesPerPoint : nil
         v.amplitudeZoom = amplitudeZoom
         v.multitrack = multitrack
+        v.compare = compare
+        v.sequenceVersion = sequenceVersion
         v.selectedTrack = selectedTrackID
         v.laneHeight = laneHeight
         v.expandSelected = expandSelected
@@ -232,6 +452,14 @@ final class EditorController: ObservableObject {
     /// Called once per display frame by the timeline.
     func tick() {
         guard isPlaying else { return }
+        if let pending = pendingScrub {
+            if ContinuousClock.now - lastScrubJump >= Self.scrubInterval {
+                locate(pending)
+            } else {
+                setPlayhead(pending, follow: false)
+            }
+            return
+        }
         if !lastLatencyLogged {
             playback.updateStartLatency()
             if let ms = playback.lastStartLatencyMs {
@@ -240,9 +468,10 @@ final class EditorController: ObservableObject {
             }
         }
         var p = playback.position
+        if sequenceMode { notePlayedThrough(p) }
         let loop = currentLoop()
-        if speed > 0, loop == nil, p >= documentLength {
-            p = documentLength
+        if speed > 0, loop == nil, p >= transportLength {
+            p = transportLength
             stopPlayback(at: p)
         } else if speed < 0, loop == nil, p <= 0 {
             p = 0
@@ -260,7 +489,7 @@ final class EditorController: ObservableObject {
 
     /// Pages the view when the playhead leaves it during playback.
     private func followPlayhead() {
-        guard samplesPerPoint > 0 else { return }
+        guard samplesPerPoint > 0, !sequenceMode else { return }
         let visible = timelineWidth * samplesPerPoint
         let p = Double(playhead)
         if p > viewStart + visible {
@@ -287,7 +516,7 @@ final class EditorController: ObservableObject {
             var from = playhead
             if let loop = currentLoop() {
                 if from < loop.start || from >= loop.end { from = loop.start }
-            } else if from >= documentLength {
+            } else if from >= transportLength {
                 from = 0
             }
             startPlayback(from: from, speed: 1)
@@ -298,7 +527,7 @@ final class EditorController: ObservableObject {
         if isPlaying, speed > 0 {
             startPlayback(from: playback.position, speed: min(speed * 2, 8))
         } else {
-            let from = playhead >= documentLength && currentLoop() == nil ? 0 : (isPlaying ? playback.position : playhead)
+            let from = playhead >= transportLength && currentLoop() == nil ? 0 : (isPlaying ? playback.position : playhead)
             startPlayback(from: from, speed: 1)
         }
     }
@@ -339,10 +568,11 @@ final class EditorController: ObservableObject {
     }
 
     private func startPlayback(from: Int64, speed: Int) {
-        guard document.project.sessionRate != nil else { return }
+        guard canPlay else { return }
         configureEngineIfNeeded()
         lastLatencyLogged = false
-        playback.play(from: from, speed: speed)
+        playback.play(from: from, speed: speed, declick: isPlaying)
+        pendingScrub = nil
         isPlaying = true
         self.speed = speed
         setPlayhead(from, follow: false)
@@ -350,9 +580,10 @@ final class EditorController: ObservableObject {
 
     private func stopPlayback(at position: Int64) {
         playback.pause()
+        pendingScrub = nil
         isPlaying = false
         speed = 1
-        let p = min(max(position, 0), max(documentLength, 0))
+        let p = min(max(position, 0), max(transportLength, 0))
         playback.locate(p)
         setPlayhead(p, follow: false)
         saveView()
@@ -360,15 +591,39 @@ final class EditorController: ObservableObject {
 
     /// Moves the playhead; playback continues from there if running.
     func locate(_ frame: Int64) {
-        let p = min(max(frame, 0), max(documentLength, 0))
+        let p = min(max(frame, 0), max(transportLength, 0))
         if isPlaying {
-            playback.play(from: p, speed: speed)
+            playback.play(from: p, speed: speed, declick: true)
         } else {
             playback.locate(p)
         }
+        lastScrubJump = .now
+        pendingScrub = nil
         setPlayhead(p, follow: false)
         if !isPlaying { saveView() }
     }
+
+    private var lastScrubJump = ContinuousClock.now
+    /// A scrub position playback hasn't jumped to yet; `tick` shows it and jumps once `scrubInterval` has passed.
+    private var pendingScrub: Int64?
+
+    /// Mouse scrubbing: while playing, playback jumps at most every `scrubInterval` and the playhead follows the
+    /// mouse in between, so a drag doesn't chop the audio on every mouse event. `final` (mouse up) always jumps.
+    func scrub(to frame: Int64, final: Bool = false) {
+        guard isPlaying, ContinuousClock.now - lastScrubJump < Self.scrubInterval else {
+            locate(frame)
+            return
+        }
+        let p = min(max(frame, 0), max(transportLength, 0))
+        if final {
+            if pendingScrub != nil { locate(p) }
+            return
+        }
+        pendingScrub = p
+        setPlayhead(p, follow: false)
+    }
+
+    static let scrubInterval = Duration.milliseconds(50)
 
     func goToStart() {
         locate(0)
@@ -376,17 +631,49 @@ final class EditorController: ObservableObject {
     }
 
     func goToEnd() {
-        locate(documentLength)
+        locate(transportLength)
         revealPlayhead()
     }
 
     private func revealPlayhead() {
+        guard !sequenceMode else { return }
         let visible = timelineWidth * samplesPerPoint
         let p = Double(playhead)
         if p < viewStart || p > viewStart + visible {
             viewStart = p - visible / 2
             clampView()
             viewChanged()
+        }
+    }
+
+    // MARK: Sequence transport
+
+    /// Plays from `preRoll` seconds before the end of the next track on, through the gap into the track after it.
+    func nextTransition() {
+        let from = isPlaying ? playback.position : playhead
+        guard let t = sequenceTimeline.nextTransition(after: from, preRoll: AppSettings.shared.transitionPreRoll) else {
+            return NSSound.beep()
+        }
+        playSequence(from: t)
+    }
+
+    /// The transition before the one playing; pressed again within two seconds, the one before that.
+    func previousTransition() {
+        let from = isPlaying ? playback.position : playhead
+        guard let t = sequenceTimeline.previousTransition(before: from, preRoll: AppSettings.shared.transitionPreRoll) else {
+            return NSSound.beep()
+        }
+        playSequence(from: t)
+    }
+
+    /// Starts (or moves) playback at a sequence frame.
+    func playSequence(from frame: Int64) {
+        guard sequenceMode else { return }
+        let p = min(max(frame, 0), transportLength)
+        if isPlaying, speed == 1 {
+            locate(p)
+        } else {
+            startPlayback(from: p, speed: 1)
         }
     }
 
@@ -451,6 +738,14 @@ final class EditorController: ObservableObject {
 
     /// What Loop plays: the range, else the selected regions from the first start to the last end, else the document.
     var loopSpan: SampleRange? {
+        if sequenceMode {
+            // The selected tracks from the first start to the last end, else the whole sequence.
+            let slots = sequenceTimeline.slots.filter { sequenceSelection.contains($0.entryID) }
+            if let start = slots.map(\.position).min(), let end = slots.map(\.end).max(), end > start {
+                return SampleRange(start: start, end: end)
+            }
+            return transportLength > 0 ? SampleRange(start: 0, end: transportLength) : nil
+        }
         if let range, !range.isEmpty { return range }
         let selected = project.regions.filter { selection.contains($0.id) }
         if let start = selected.map(\.position).min(), let end = selected.map(\.end).max(), end > start {
