@@ -7,7 +7,7 @@ enum MainMenu {
         let main = NSMenu()
 
         let app = submenu(main, "Tape")
-        app.addItem(withTitle: "About Tape", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "About Tape", action: #selector(AppDelegate.showAbout(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Tape", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         item(app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])

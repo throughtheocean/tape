@@ -228,6 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showHelp(_ sender: Any?) { HelpWindow.shared.show() }
 
+    @objc func showAbout(_ sender: Any?) { BuildInfo.showAboutPanel() }
+
     @objc func newDocument(_ sender: Any?) {
         do {
             show(try TapeDocument.createUntitled())

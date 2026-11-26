@@ -358,6 +358,16 @@ final class SelfTest {
             }
             if !r.isRecording { lastRecState = nil }
             write(line)
+        case "windowshot":
+            // windowshot <title> <png>: a picture of the app's window with that title (the About panel has none: "").
+            guard args.count > 1 else { break }
+            let title = args[0] == "\"\"" ? "" : args[0]
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == title && !($0.windowController is MainWindowController) }),
+                  let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return write("windowshot: no window '\(title)'") }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[1]))
+            write("windowshot \(args[1]): \(Int(view.bounds.width))x\(Int(view.bounds.height))")
         case "quitkey":
             // quitkey: Command Q, sent so the script runs on while the quit waits for an answer.
             // From the run loop, as a key press comes: inside a main queue block, the main queue (this script) would

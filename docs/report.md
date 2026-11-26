@@ -2206,3 +2206,26 @@ Also rerun, with the same results as before: `quit-ask`, `close-question-quit`, 
 - `quitkey` sends Command Q from the run loop. Sent from inside a main-queue block, the script itself stalled while the quit waited for its answer.
 - Menu keys whose action belongs to the window (Command W) go to the front window when there is no key window.
 - `alert [png]` also lists the invisible Escape button and can save a picture of the sheet. `takeinfo copy <folder>` keeps the take after the run. `recstate` is described above.
+
+## Version 0.11.0 and a build number that tells builds apart
+
+Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed.
+
+- `MARKETING_VERSION` is 0.11.0 in `project.yml`, and the Xcode project is regenerated from it.
+- A new last build phase, "Stamp build", runs `scripts/stamp-build.sh` on every build and writes four keys into the built app's `Info.plist`. The source `App/Info.plist` is not changed.
+  - `CFBundleVersion`: the number of commits on the branch (`git rev-list --count HEAD`), 39 today.
+  - `TapeCommit`: the short hash, `git rev-parse --short HEAD`.
+  - `TapeBuildDate`: the local time of the build, "2026-11-26 21:58".
+  - `TapeModified`: true when tracked files had uncommitted changes (`git diff --quiet HEAD`). This is the same rule `release.sh` refuses to ship. Untracked files don't count.
+  - Without git, the build keeps `CURRENT_PROJECT_VERSION` (1) and has no commit.
+- The phase lists the built `Info.plist` as its input, so it runs after that file is written and before signing. Without the input it ran first and was overwritten. The signature verifies after a plain rebuild, after a touched plist or source file, and after regenerating the project.
+- About Tape keeps the standard panel. It shows "Version 0.11.0 (39)" and, under it, "Commit 96751e9, modified" and "Built 2026-11-26 21:58" (`BuildInfo`).
+- The pre-master reference already wrote "Tape <version> (<build>)", so it now names the commit count as well.
+
+The build number goes up with each commit, not with each build. Two builds of the same commit share the number and differ by date, and by "modified" if the tree had changes.
+
+### How to check
+
+- `plutil -p build/dd/Build/Products/Debug/Tape.app/Contents/Info.plist | grep -E 'CFBundle.*Version|"Tape'`
+- A clean clone of HEAD, stamped the same way, gave `TapeModified` 0. This tree, with these changes, gives 1.
+- Open About Tape.

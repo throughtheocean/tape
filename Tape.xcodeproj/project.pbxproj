@@ -47,6 +47,7 @@
 		D57E266C32EBB23D8C4059C4 /* AlignPremasterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F346F9A6448833AFEB82A539 /* AlignPremasterSheet.swift */; };
 		D5F29CF5DF61F404B2480C7F /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F240DEBE3473C566A1142715 /* ExportSheet.swift */; };
 		DB1E6DCCF78F6DBE5B09A6EF /* Benchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E6CC35575F8BC4EA331E2F /* Benchmark.swift */; };
+		E0908CFA6161CDF1FFBDA812 /* BuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBAF3ADDC1A52FE9C19D28EB /* BuildInfo.swift */; };
 		E720119E65817EF107EA1B0F /* TapeDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = C706A94B2DCF35FA4AF1CD20 /* TapeDocument.swift */; };
 		E7B913BD30523581B1D09916 /* HelpWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6BD8F4CE63EF8A5D3A33444 /* HelpWindow.swift */; };
 		E7F3D287DCEEA135153C4297 /* PremasterSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E69D8D1EAAB1FD18E6D0D9E /* PremasterSettings.swift */; };
@@ -102,6 +103,7 @@
 		C3A45754EF627C1A421E4EA2 /* ZoomBars.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomBars.swift; sourceTree = "<group>"; };
 		C57FFF187E6D136D609D6199 /* TapeHelp.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = TapeHelp.html; sourceTree = "<group>"; };
 		C706A94B2DCF35FA4AF1CD20 /* TapeDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TapeDocument.swift; sourceTree = "<group>"; };
+		CBAF3ADDC1A52FE9C19D28EB /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.swift; sourceTree = "<group>"; };
 		DB7B6A6AAF3534114573439C /* TrackHeaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackHeaders.swift; sourceTree = "<group>"; };
 		DD71093FAD9D8D8AF8651895 /* MainWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowController.swift; sourceTree = "<group>"; };
 		E43A217D488DF323AA0EEEA3 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -162,6 +164,7 @@
 			children = (
 				A973D8F2201B19458E321BDB /* AppSettings.swift */,
 				B6E6CC35575F8BC4EA331E2F /* Benchmark.swift */,
+				CBAF3ADDC1A52FE9C19D28EB /* BuildInfo.swift */,
 				B6BD8F4CE63EF8A5D3A33444 /* HelpWindow.swift */,
 				223606CE2CF74F5D5D354D7C /* MagnetIcon.swift */,
 				C32BD636D5C7DA0595E10C3F /* SelfTest.swift */,
@@ -293,6 +296,7 @@
 				B6890BEACE963826787A4F65 /* Sources */,
 				CBDC65E711C75246AFEE8B98 /* Resources */,
 				91A9C8652561059F7CC289D2 /* Frameworks */,
+				91E33C9D4891D086DBFCFEEF /* Stamp build */,
 			);
 			buildRules = (
 			);
@@ -356,6 +360,29 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		91E33C9D4891D086DBFCFEEF /* Stamp build */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
+			name = "Stamp build";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/scripts/stamp-build.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		B6890BEACE963826787A4F65 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -365,6 +392,7 @@
 				087C428D740D2D6B23807D13 /* AppDelegate.swift in Sources */,
 				F75879D83194554262292096 /* AppSettings.swift in Sources */,
 				DB1E6DCCF78F6DBE5B09A6EF /* Benchmark.swift in Sources */,
+				E0908CFA6161CDF1FFBDA812 /* BuildInfo.swift in Sources */,
 				15B6C1934AD4CE9405064891 /* CompareView.swift in Sources */,
 				192037F86A06C366D92C4FF0 /* EditorController+Edit.swift in Sources */,
 				B6808F7A5241D8B6DCE5B188 /* EditorController+Sequence.swift in Sources */,
@@ -550,13 +578,14 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = PRQ9CL3URA;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.0;
+				MARKETING_VERSION = 0.11.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.runningoncliffs.tape;
 				PRODUCT_NAME = Tape;
 				SDKROOT = macosx;
@@ -574,13 +603,14 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = PRQ9CL3URA;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.0;
+				MARKETING_VERSION = 0.11.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.runningoncliffs.tape;
 				PRODUCT_NAME = Tape;
 				SDKROOT = macosx;
