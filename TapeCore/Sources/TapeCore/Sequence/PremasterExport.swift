@@ -540,6 +540,9 @@ extension PremasterPlan {
                     offset += ", set by hand"
                 } else {
                     offset += ", found" + (p.confidence.map { String(format: " (match score %.2f)", $0) } ?? "")
+                    if let c = p.closeCall {
+                        offset += String(format: "; %+.5f s fit almost as well, this one was confirmed by ear", c.other)
+                    }
                 }
                 out.append("\(indent)Offset:      \(offset): the master's first sample lies there in the pre-master")
                 out.append("\(indent)Master trim: \(Self.time(played.start, rate: mrate)) to \(Self.time(played.end, rate: mrate)) "
@@ -547,6 +550,11 @@ extension PremasterPlan {
                 out.append("\(indent)Range:       \(Self.time(t.range.start, rate: rate)) to \(Self.time(t.range.end, rate: rate)) "
                            + "(samples \(t.range.start) to \(t.range.end) of the pre-master)")
                 for w in t.take.coverageWarnings { out.append("\(indent)Short:       \(w)") }
+                if let d = p.difference, d.differs, d.confirmed {
+                    let spans = d.spans.map { String(format: "%.2f to %.2f s", $0.start, $0.end) }.joined(separator: ", ")
+                    out.append("\(indent)Differs:     \(d.place) of the master (\(spans))\(d.toEnd ? ", probably a different edit" : ""); "
+                               + "heard and confirmed for these two files")
+                }
             } else {
                 out += describe(t.file, "Source:      ", indent: indent)
                 out.append("\(indent)Trim start:  \(Self.time(t.range.start, rate: rate)) (\(t.range.start) samples)")

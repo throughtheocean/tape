@@ -1,0 +1,30 @@
+# Master and pre-master: strictly looped music, where only the edges tell one bar from the next.
+# Media: python3 scripts/selftest/make-premaster-loop.py (identical 2 s bars, masters at -7 LUFS, pre-masters with
+# silence before and after the music).
+# Done when rows 1 and 2 are aligned on the right bar (within 1 ms of truth.json) and clean; row 3, whose pre-master's
+# music runs on past both ends of the master, is a CLOSE CALL with the right bar first: its row and tooltip say
+# "Check alignment: two positions fit almost equally" with both offsets, the export names it, and Confirm lets it
+# through (one undo step) and survives reopening.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-loop/masters/Loop 01 Master.wav" "/tmp/tape-loop/masters/Loop Fade Out 02 Master.wav" "/tmp/tape-loop/masters/Loop Both Fades 03 Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-loop/premasters
+sequence addpre ok
+sequence aligned /tmp/tape-loop/truth.json
+snapshot /tmp/tape-loop-rows.png
+sequence tooltip 3
+
+# Unconfirmed: the export is blocked, row 3 named.
+sequence premaster /tmp/tape-premaster-loop tracks
+
+# Confirmed: plays the first position, the export runs.
+sequence confirm 3
+sequence aligned /tmp/tape-loop/truth.json
+sequence premaster /tmp/tape-premaster-loop tracks
+
+# Kept through reopening.
+sequence reopen
+sequence aligned /tmp/tape-loop/truth.json
+quit

@@ -309,6 +309,83 @@ final class PremasterTests: XCTestCase {
         XCTAssertEqual(PremasterAlignment.differences(s([nil, 0.9])), [])
     }
 
+    // MARK: Difference check on envelopes
+
+    /// A pre-master envelope (10 ms hops, dB): music-like level that moves by several dB within every section.
+    private func preEnvelope(seconds: Double, seed: UInt64 = 5) -> [Float] {
+        var x = seed
+        func rnd() -> Float { x = x &* 6364136223846793005 &+ 1442695040888963407; return Float(x >> 40) / Float(1 << 24) }
+        var out: [Float] = []
+        var level: Float = -22
+        for i in 0..<Int(seconds * 100) {
+            if i % 40 == 0 { level = -26 + 8 * rnd() }
+            out.append(level + 9 * rnd() * (i % 50 < 8 ? 1 : 0.3))
+        }
+        return out
+    }
+
+    private func envelope(_ v: [Float], name: String) -> PremasterAlignment.Envelope {
+        let top = v.max() ?? 0
+        return PremasterAlignment.Envelope(url: URL(fileURLWithPath: "/tmp/\(name).wav"), sampleRate: 48000,
+                                           frameCount: Int64(v.count * 480), values: v.map { max($0, top - 60) })
+    }
+
+    /// The master as the limiter makes it: louder, flatter, a little noise, from `start` hops of the pre-master on.
+    private func limited(_ p: [Float], start: Int, count: Int, seed: UInt64 = 9) -> [Float] {
+        var x = seed
+        func rnd() -> Float { x = x &* 6364136223846793005 &+ 1442695040888963407; return Float(x >> 40) / Float(1 << 24) - 0.5 }
+        return (0..<count).map { 0.55 * p[start + $0] + 3 + rnd() }
+    }
+
+    func testFadesInTheMasterAreNotDifferences() {
+        let p = preEnvelope(seconds: 60)
+        var m = limited(p, start: 150, count: 5400)
+        // A 3 s fade in and a 9 s fade out in the master's own file, down to silence (linear in amplitude).
+        for i in 0..<300 { m[i] += 20 * log10(max(Float(i) / 300, 1e-4)) }
+        for i in 0..<900 { m[5399 - i] += 20 * log10(max(Float(i) / 900, 1e-4)) }
+        let d = PremasterAlignment.difference(envelope(m, name: "m"), envelope(p, name: "p"), offset: 1.5)
+        XCTAssertEqual(d.ranges, [], d.sections.map { $0.correlation.map { String(format: "%.2f", $0) } ?? "-" }.joined(separator: " "))
+        // Counted from where the fade is 1.5 dB down: 2.5 s of the fade in, 7.6 s of the fade out.
+        XCTAssertEqual(d.headFall, 2.5, accuracy: 0.5)
+        XCTAssertEqual(d.tailFall, 7.6, accuracy: 0.5)
+        // A short fade (200 ms) changes nothing either.
+        var short = limited(p, start: 150, count: 5400)
+        for i in 0..<20 { short[5399 - i] += 20 * log10(max(Float(i) / 20, 1e-4)) }
+        XCTAssertEqual(PremasterAlignment.difference(envelope(short, name: "m"), envelope(p, name: "p"), offset: 1.5).ranges, [])
+    }
+
+    func testSilenceInBothIsNotADifference() {
+        var p = preEnvelope(seconds: 60)
+        // 8 s of digital silence and 8 s of faint hiss, 50 dB down, in both files; the hiss is not the same noise.
+        for i in 2000..<2800 { p[i] = -200 }
+        var hiss: UInt64 = 77
+        func rnd() -> Float { hiss = hiss &* 6364136223846793005 &+ 1442695040888963407; return Float(hiss >> 40) / Float(1 << 24) }
+        for i in 3600..<4400 { p[i] = -72 + 6 * rnd() }
+        var m = limited(p, start: 150, count: 5400)
+        for i in 1850..<2650 { m[i] = -200 }
+        for i in 3450..<4250 { m[i] = -64 + 6 * rnd() }
+        let d = PremasterAlignment.difference(envelope(m, name: "m"), envelope(p, name: "p"), offset: 1.5)
+        XCTAssertEqual(d.ranges, [], d.sections.map { $0.correlation.map { String(format: "%.2f", $0) } ?? "-" }.joined(separator: " "))
+    }
+
+    func testAChangedPartIsFoundAndOneRunningToTheEndIsAnotherEdit() {
+        let p = preEnvelope(seconds: 60)
+        let other = preEnvelope(seconds: 60, seed: 99)
+        // 20 to 25 s of the master hold other music.
+        var m = limited(p, start: 150, count: 5400)
+        for i in 2000..<2500 { m[i] = 0.55 * other[i] + 3 }
+        var d = PremasterAlignment.difference(envelope(m, name: "m"), envelope(p, name: "p"), offset: 1.5)
+        XCTAssertEqual(d.ranges, [20.0...25.0])
+        XCTAssertFalse(d.toEnd)
+        // From 30 s to the end: another edit.
+        m = limited(p, start: 150, count: 5400)
+        for i in 3000..<5400 { m[i] = 0.55 * other[i] + 3 }
+        d = PremasterAlignment.difference(envelope(m, name: "m"), envelope(p, name: "p"), offset: 1.5)
+        XCTAssertTrue(d.toEnd)
+        XCTAssertEqual(d.ranges.last?.lowerBound, 30)
+        XCTAssertEqual(d.ranges.last?.upperBound ?? 0, 54, accuracy: 0.01)
+    }
+
     /// `TAPE_ALBUM=1`, after scripts/selftest/make-premaster-album.py: every master against every pre-master file.
     /// Each master must match its own pre-master clearly and within 1 ms, and nothing else clearly.
     func testAlbumScoresEveryMasterAgainstEveryFile() throws {
@@ -425,6 +502,144 @@ final class PremasterTests: XCTestCase {
         }
     }
 
+    /// `TAPE_DIFFERS=1`, after make-premaster-album.py, make-premaster-revisions.py, make-premaster-differs.py,
+    /// make-premaster-hot.py and make-premaster-loop.py: every right pair of the five folders is checked and nothing
+    /// may differ; the weakest section shows the margin.
+    func testEveryRightPairIsClean() throws {
+        guard ProcessInfo.processInfo.environment["TAPE_DIFFERS"] == "1" else { throw XCTSkip("set TAPE_DIFFERS=1") }
+        var pairs: [(master: URL, pre: URL, offset: Double, what: String)] = []
+        for folder in ["/tmp/tape-album", "/tmp/tape-differs", "/tmp/tape-hot", "/tmp/tape-loop"] {
+            let dir = URL(fileURLWithPath: folder)
+            let truth = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("truth.json"))) as! [String: [String: Any]]
+            for (m, t) in truth.sorted(by: { $0.key < $1.key }) {
+                pairs.append((dir.appendingPathComponent("masters").appendingPathComponent(m),
+                              dir.appendingPathComponent("premasters").appendingPathComponent(t["premaster"] as! String),
+                              t["offset"] as! Double, (t["kind"] as? String) ?? ""))
+            }
+        }
+        let rev = URL(fileURLWithPath: "/tmp/tape-revisions")
+        pairs.append((rev.appendingPathComponent("masters/First Patch 09 Rev Sep26 Master.wav"),
+                      rev.appendingPathComponent("premasters/First Patch 09 Rev Sep26 Premaster.wav"), 1.55, "hard"))
+        var total = 0, flagged = 0, undetermined = 0
+        var weakest = (ratio: 9.0, value: 9.0, pair: "", at: 0.0)
+        for pair in pairs {
+            let me = try PremasterAlignment.envelope(pair.master), pe = try PremasterAlignment.envelope(pair.pre)
+            let r = try PremasterAlignment.match(me, pe)
+            let d = PremasterAlignment.difference(me, pe, offset: r.offset)
+            let rs = d.sections.compactMap(\.correlation).sorted()
+            let median = rs.isEmpty ? 1 : rs[rs.count / 2]
+            total += d.sections.count
+            undetermined += d.sections.filter { $0.correlation == nil }.count
+            flagged += d.sections.filter { ($0.correlation ?? 1) < median * PremasterAlignment.sectionAgreement }.count
+            for s in d.sections { if let c = s.correlation, c / median < weakest.ratio { weakest = (c / median, c, pair.master.lastPathComponent, s.start) } }
+            var lufs = ""
+            if !["easy", "hard"].contains(pair.what) || pair.master.lastPathComponent.hasPrefix("Fade") || pair.master.lastPathComponent.hasPrefix("Quiet") {
+                let f = try SequenceFile.read(pair.master)
+                let mm = try SequenceMeasurement.measure(SequenceTrackReader(entry: SequenceEntry(file: f), file: f))
+                lufs = String(format: ", master %.1f LUFS", mm.integratedLUFS)
+            }
+            print(String(format: "right pair: %@ %@: score %.3f error %.3f ms, fades read %.2f s / %.2f s, sections %@ (median %.2f, lowest %.2f = %.2f of it)%@: %@",
+                         pair.master.lastPathComponent, pair.what, r.confidence, abs(r.offset - pair.offset) * 1000, d.headFall, d.tailFall,
+                         d.sections.map { $0.correlation.map { String(format: "%.2f", $0) } ?? "-" }.joined(separator: " "),
+                         median, rs.first ?? 0, (rs.first ?? 0) / median, lufs,
+                         d.ranges.isEmpty ? "clean" : "DIFFERS " + d.ranges.map { "\($0)" }.joined(separator: ", ")))
+            XCTAssertEqual(d.ranges, [], pair.master.lastPathComponent)
+            XCTAssertLessThan(abs(r.offset - pair.offset) * 1000, 1, pair.master.lastPathComponent)
+        }
+        print(String(format: "right pairs: %d pairs, %d sections, %d flagged, %d undetermined; weakest %.2f of its pair's median (%.2f) in %@ at %.0f s; flagged below %.2f",
+                     pairs.count, total, flagged, undetermined, weakest.ratio, weakest.value, weakest.pair, weakest.at, PremasterAlignment.sectionAgreement))
+    }
+
+    func testTheShapeCorrelationOverEveryShiftIsTheDirectSum() {
+        var x: UInt64 = 7
+        func rnd() -> Float { x = x &* 6364136223846793005 &+ 1442695040888963407; return Float(x >> 40) / Float(1 << 24) - 0.5 }
+        let b = 3, nm = 40, np = 57
+        let a = (0..<(nm * b)).map { _ in rnd() }, p = (0..<(np * b)).map { _ in rnd() }
+        let c = PremasterAlignment.crossCorrelation(a, p, bands: b, masterCount: nm, preCount: np)
+        // The FFT carries a fixed scale; the ratio to the direct sum is the same at every shift.
+        var scale: Double?
+        for lag in -(nm - 1)..<np {
+            var direct = 0.0
+            for i in 0..<nm where i + lag >= 0 && i + lag < np {
+                for k in 0..<b { direct += Double(a[i * b + k]) * Double(p[(i + lag) * b + k]) }
+            }
+            guard abs(direct) > 0.5, let v = c(lag) else { continue }
+            if scale == nil { scale = v / direct }
+            XCTAssertEqual(v / direct, scale!, accuracy: abs(scale!) * 1e-3, "lag \(lag)")
+        }
+        XCTAssertGreaterThan(scale ?? 0, 0)
+        XCTAssertNil(c(np))
+    }
+
+    /// `TAPE_MARGINS=1`, after the album, revisions, differs, hot and loop media scripts: every master of the five
+    /// folders against every pre-master file. Right pairs must be clear and within 1 ms, except one whose truth says
+    /// "close call": that one must be a close call with one of its two places within 1 ms. The edit (Long Way Home)
+    /// must be neither. Other tracks and the unrelated file must not be clear; two loop files are the same loop, so
+    /// they are only printed. Prints one `margin:` line per pair, with the gap, for comparing two builds.
+    func testAlignmentMarginsAcrossAllMedia() throws {
+        guard ProcessInfo.processInfo.environment["TAPE_MARGINS"] == "1" else { throw XCTSkip("set TAPE_MARGINS=1") }
+        var masters: [(url: URL, truth: [String: Any])] = []
+        var pres: [URL] = []
+        for folder in ["/tmp/tape-album", "/tmp/tape-revisions", "/tmp/tape-differs", "/tmp/tape-hot", "/tmp/tape-loop"] {
+            let dir = URL(fileURLWithPath: folder)
+            let truth = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("truth.json"))) as! [String: [String: Any]]
+            masters += PremasterPairing.audioFiles([dir.appendingPathComponent("masters")]).map { ($0, truth[$0.lastPathComponent]!) }
+            pres += PremasterPairing.audioFiles([dir.appendingPathComponent("premasters")])
+        }
+        var started = Date()
+        let preEnv = try pres.map { try PremasterAlignment.envelope($0) }
+        let masterEnv = try masters.map { try PremasterAlignment.envelope($0.url) }
+        let reading = Date().timeIntervalSince(started)
+        started = Date()
+        var coarseCount = 0
+        var worstRight = 1.0, worstError = 0.0, bestOther = 0.0, unrelated = 0.0, bestOtherFit = 0.0
+        for (k, m) in masters.enumerated() {
+            let name = m.url.lastPathComponent
+            for (url, pe) in zip(pres, preEnv) {
+                let p = url.lastPathComponent
+                // The right pre-master (album, differs, hot), or a revision of this track with its own true offset.
+                let truth = (m.truth["premaster"] as? String) == p ? m.truth["offset"] as? Double : m.truth[p] as? Double
+                if let truth {
+                    let r = try PremasterAlignment.match(masterEnv[k], pe)
+                    let err = abs(r.offset - truth) * 1000
+                    let right = (m.truth["premaster"] as? String) == p || p == "First Patch 09 Rev Sep26 Premaster.wav"
+                    print(String(format: "margin: %@ | %@ | %@ | score %.3f | r %.3f | runner-up %.3f | error %.3f ms | gap %.3f | %@",
+                                 right ? "right" : "revision", name, p, r.confidence, r.correlation, r.runnerUp, err,
+                                 r.correlation - r.runnerUp, r.alternative.map { String(format: "CLOSE CALL, other %+.4f s", $0) } ?? "-"))
+                    if right, (m.truth["kind"] as? String)?.contains("close call") == true {
+                        XCTAssertTrue(r.isCloseCall, name)
+                        let otherErr = abs((r.alternative ?? .infinity) - truth) * 1000
+                        XCTAssertLessThan(min(err, otherErr), 1, name)
+                    } else if right {
+                        XCTAssertTrue(r.isClear, name)
+                        XCTAssertFalse(r.isCloseCall, name)
+                        XCTAssertLessThan(err, 1, name)
+                        worstRight = min(worstRight, r.confidence)
+                        worstError = max(worstError, err)
+                    }
+                    if name.hasPrefix("Long Way Home") {
+                        XCTAssertFalse(r.isClear || r.isCloseCall, "the edit stays not aligned")
+                    }
+                } else {
+                    let s = PremasterAlignment.score(masterEnv[k], pe).confidence
+                    let c = PremasterAlignment.coarseMatch(masterEnv[k], pe)
+                    coarseCount += 1
+                    let what = p == "Demo idea 3.wav" ? "unrelated" : name.hasPrefix("Loop") && p.hasPrefix("Loop") ? "same loop" : "other"
+                    print(String(format: "margin: %@ | %@ | %@ | score %.3f | r %.3f | runner-up %.3f | gap %.3f",
+                                 what, name, p, s, c.best, c.runnerUp, c.best - c.runnerUp))
+                    if what == "same loop" { continue }
+                    bestOtherFit = max(bestOtherFit, c.best)
+                    XCTAssertLessThan(c.best, PremasterAlignment.closeFit, "\(name) with \(p) fits like a close call")
+                    if what == "unrelated" { unrelated = max(unrelated, s) } else { bestOther = max(bestOther, s) }
+                    // A revision without its own truth (Long Way Home's master against another track) is still another track.
+                    XCTAssertFalse(s >= PremasterAlignment.clearConfidence, "\(name) with \(p)")
+                }
+            }
+        }
+        print(String(format: "margins: weakest right %.3f, largest error %.3f ms, strongest other %.3f (best fit %.3f), unrelated %.3f; envelopes %.1f s for %d files, %.1f s for the pairs (%d coarse only)",
+                     worstRight, worstError, bestOther, bestOtherFit, unrelated, reading, pres.count + masters.count, Date().timeIntervalSince(started), coarseCount))
+    }
+
     /// `TAPE_REVISIONS=1`, after scripts/selftest/make-premaster-revisions.py: the wrong version of the right track.
     func testRevisionsAndEditsScoreAndSections() throws {
         guard ProcessInfo.processInfo.environment["TAPE_REVISIONS"] == "1" else { throw XCTSkip("set TAPE_REVISIONS=1") }
@@ -438,9 +653,14 @@ final class PremasterTests: XCTestCase {
                 let pe = try PremasterAlignment.envelope(p)
                 let r = try PremasterAlignment.match(me, pe)
                 let t = truth[m.lastPathComponent]?[p.lastPathComponent] as? Double
-                let secs = PremasterAlignment.sections(me, pe, offset: r.offset)
+                let diff = PremasterAlignment.difference(me, pe, offset: r.offset)
+                let secs = diff.sections
                 let text = secs.map { s in s.correlation.map { String(format: "%.2f", $0) } ?? "-" }.joined(separator: " ")
-                let differs = PremasterAlignment.differences(secs)
+                let differs = diff.ranges
+                if p.lastPathComponent == "Long Way Home 03 Rev Oct10 Premaster.wav", m.lastPathComponent.hasPrefix("Long Way") {
+                    XCTAssertTrue(diff.toEnd, "the long version against the edit differs to the end")
+                    XCTAssertEqual(differs.first?.lowerBound ?? 0, 30, accuracy: 0.01)
+                }
                 print(String(format: "rev: %@ vs %@: score %.3f (r %.3f, runner-up %.3f) offset %+.4f s%@\n      sections: %@\n      differs: %@",
                              m.lastPathComponent, p.lastPathComponent, r.confidence, r.correlation, r.runnerUp, r.offset,
                              t.map { String(format: " truth %+.4f s error %.3f ms", $0, abs(r.offset - $0) * 1000) } ?? "", text,
@@ -464,6 +684,44 @@ final class PremasterTests: XCTestCase {
         p = PremasterSource(file: f, offset: 1.2, confidence: 0.9)
         XCTAssertTrue(p.isAligned)
         XCTAssertFalse(PremasterSource(file: f).isAligned)
+    }
+
+    func testACloseCallPlaysTheBetterPlaceAndWaitsForConfirm() throws {
+        let f = SequenceFile(path: "/tmp/p.wav", bookmark: nil, size: 1, modified: Date(), sampleRate: 48000, channelCount: 2,
+                             frameCount: 1, bitDepth: 24, isFloat: false)
+        let versions = [UUID(), UUID()]
+        var p = PremasterSource(file: f)
+        var close = PremasterAlignment.Match(offset: 5.5, confidence: 0.4, correlation: 0.897, runnerUp: 0.831)
+        close.alternative = 15.5
+        p.take(close, versions: versions)
+        XCTAssertTrue(p.isAligned)
+        XCTAssertTrue(p.isCloseCall)
+        XCTAssertEqual(p.offset, 5.5)
+        XCTAssertEqual(p.closeCall?.other, 15.5)
+        XCTAssertEqual(p.closeCall?.gap ?? 0, 0.066, accuracy: 1e-9)
+        // Saved and read back, still waiting.
+        let back = try JSONDecoder().decode(PremasterSource.self, from: JSONEncoder().encode(p))
+        XCTAssertEqual(back, p)
+        // Confirmed: plays, no longer waits.
+        p.closeCall?.confirmed = true
+        XCTAssertTrue(p.isAligned)
+        XCTAssertFalse(p.isCloseCall)
+        // A new automatic match replaces it; a clear one ends it.
+        p.take(close, versions: versions)
+        XCTAssertTrue(p.isCloseCall)
+        p.take(.init(offset: 5.5, confidence: 0.9, correlation: 0.9, runnerUp: 0.6), versions: versions)
+        XCTAssertNil(p.closeCall)
+        XCTAssertTrue(p.isAligned)
+        // A weak match without a second place is not aligned; a hand offset is never a close call.
+        p.take(.init(offset: 5.5, confidence: 0.1, correlation: 0.5, runnerUp: 0.48), versions: versions)
+        XCTAssertFalse(p.isAligned)
+        p.take(close, versions: versions)
+        p.setByHand = true
+        XCTAssertFalse(p.isCloseCall)
+        // A file saved before close calls reads without one.
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PremasterSource(file: f, offset: 1, confidence: 0.9))) as! [String: Any]
+        old["closeCall"] = nil
+        XCTAssertNil(try JSONDecoder().decode(PremasterSource.self, from: JSONSerialization.data(withJSONObject: old)).closeCall)
     }
 
     // MARK: Takes

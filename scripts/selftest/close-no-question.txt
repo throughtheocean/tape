@@ -1,0 +1,120 @@
+# No question when nothing can be lost, and the question back as soon as something can.
+# 1. One untouched file from disk: closes at once, package removed; the quit question skips it too.
+# 2. An edit undone again counts as no edit: closes at once.
+# 3. Trimmed, then the whole mix exported: closes at once.
+# 4. Trimmed, exported, then split: the question is back.
+# 5. Trimmed, only the selected region exported: the question stays.
+# 6. Trimmed, only a range exported: the question stays.
+# 7. A take, exported whole as AAC: a reduced copy does not count, the question stays; exported as WAV 24 bit it
+#    counts, and the package goes to the Trash without a question.
+wait 1
+import /tmp/tape-m6-a.wav
+waitLoaded
+closestate
+untitled
+closewindow
+package
+
+new
+import /tmp/tape-m6-a.wav
+waitLoaded
+fit
+set snap off
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+closestate
+key cmd+z
+closestate
+closewindow
+
+new
+import /tmp/tape-m6-a.wav
+waitLoaded
+fit
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+exportto /tmp/tape-close/whole.wav
+key cmd+e
+wait 0.5
+export state
+sheet return
+waitExport
+closestate
+closewindow
+
+new
+import /tmp/tape-m6-a.wav
+waitLoaded
+fit
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+exportto /tmp/tape-close/before-split.wav
+key cmd+e
+wait 0.5
+sheet return
+waitExport
+closestate
+locate f96000
+key cmd+b
+closestate
+closewindow
+alert
+alertkey escape
+
+new
+import /tmp/tape-m6-a.wav
+waitLoaded
+fit
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+mouse click f100000 wave
+exportto /tmp/tape-close/selection.wav
+key cmd+e
+wait 0.5
+export scope selection
+sheet return
+waitExport
+closestate
+mouse down f30000 wave shift
+mouse drag f60000 wave shift
+mouse up f60000 wave shift
+exportto /tmp/tape-close/range.wav
+key cmd+e
+wait 0.5
+export scope range
+sheet return
+waitExport
+closestate
+closewindow
+alert
+alertkey escape
+
+new
+testrecording /tmp/tape-m6-a.wav
+exportto /tmp/tape-close/take.m4a
+key cmd+e
+wait 0.5
+export format aac float32 48000 session
+sheet return
+waitExport
+closestate
+exportto /tmp/tape-close/take24.wav
+key cmd+e
+wait 0.5
+export format wav int24 48000 session
+sheet return
+waitExport
+closestate
+untitled
+closewindow
+package
+trashed
+quit

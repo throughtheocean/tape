@@ -1633,3 +1633,538 @@ Tests ran on **Xcode 26.2 (17C52), macOS 15.8.2 (24H232), Swift 6.2.3 (swiftlang
 
 - Not aligned, aligning and missing pre-masters blocking were tested in TapeCore with the reason passed in, and through the app only for "no pre-master". The app's reasons come from the same row status the list shows.
 - Measurements of pre-masters not yet measured are made during the export, as for masters.
+
+## Master and pre-master per track: "differs from the master" on the row (Maik's rules)
+
+Tests ran on Xcode 26.2 (17C52), macOS 15.8.2 (24H232), Swift 6.2.3, arm64.
+
+### What was built
+
+- **When the check runs.** It runs for every pre-master that plays, however it got there:
+  - Add Pre-masters… (the sheet's result is kept, so nothing runs twice);
+  - Set Pre-master / a drop onto a row;
+  - Replace File;
+  - a file changing on disk;
+  - a new offset, found or set by hand.
+
+  It runs in the background after alignment, one row at a time. The result is saved with the row, tied to the two files' content IDs and the offset.
+- **On the row**, in orange, with **Go To** and **Confirm**:
+  - "differs from the master at 0:25–0:30";
+  - when it runs to the end: "differs from 0:30 to the end. Probably a different edit."
+
+  Once confirmed, the row reads "difference at 0:20–0:25, confirmed" in grey, with Go To. The tooltip and the inspector say the same; the inspector has the same two buttons.
+- **Go To** puts the playhead 3 s before the first differing part, inside the row, and selects the row (self-test: 22.00 s for 0:25, 27.00 s for 0:30).
+- **Confirm** works on one row only (one undo step, "Confirm Difference"); there is no Confirm All. A confirmation belongs to that pair of files: when either changes, the check runs again and the confirmation is gone. It stays when only the offset is set again and the finding is the same.
+- **Export.** An unconfirmed difference blocks the export, named like the other blockers: "01 First Patch …: pre-master differs from the master at 0:25–0:30; Go To, listen, then Confirm, or replace it". Rows still being checked, or that could not be checked, block too.
+- **reference.txt** notes a confirmed difference: "Differs: at 0:20–0:25 of the master (20.00 to 25.00 s); heard and confirmed for these two files" (for an edit: "from 0:30 to the end …, probably a different edit").
+
+### What is not flagged, and how
+
+- **Fades in the master's own file.** Near the edges, the master's level is compared with the pre-master's through a fitted line, so the limiter lifting quiet parts doesn't count as a fall. A part that keeps falling towards the edge, by at least 10 dB, is a fade and is left out.
+- **Silence or near silence in both.** Stretches 40 dB under each file's loud level in both files are left out.
+- **Heavy limiting.** Handled by the section rule itself: a section is compared with the pair's own median, not with a fixed value.
+
+### Found on the way: master fades broke the alignment
+
+The first run of the fade pairs failed one step earlier than the check. "Fade After 01" matched at score 0.057, 5.5 s off; "Fade Before 02" at 0.386, 1.2 s off.
+
+The coarse match lined the master's deep fades up with the pre-master's silence before and after the music. Real masters with fades their pre-masters don't have would have hit this too.
+
+**Fix:** the coarse and the fine match now leave the master's first and last 15 s out (at most a fifth of it each). After it: 0.987 and 0.937, within 0.061 ms. The album and the revision pairs still align within 0.2 ms, and their scores moved slightly:
+
+| | before | now |
+|---|---|---|
+| weakest right album pair | 0.781 | 0.775 |
+| strongest wrong album pair | 0.149 | 0.180 |
+| unrelated file, best | 0.054 | 0.081 |
+| First Patch 08 (older revision) | 0.938 | 0.908 |
+| Second Light 04 (older revision) | 0.833 | 0.803 |
+| Long Way Home (long version) | 0.546 | 0.637 |
+
+### Tests
+
+- **New media** (`python3 scripts/selftest/make-premaster-differs.py`, `/tmp/tape-differs`):
+  - Fade After 01: 3 s linear fade in, 10 s fade out straight in dB to −60, in the master after the hard chain;
+  - Fade Before 02: 1.5 s S-curve in, 6 s out, applied before the hard chain;
+  - Quiet Parts 03: 8 s of digital silence and 8 s of music 50 dB down in both, each file with its own hiss at −90 dBFS;
+  - Hot 04: a fast brick-wall limiter driven 24 dB, **−7.1 LUFS** (Tape's measurement). The easy album masters are about −19 LUFS; the hard chain gives −5 to −8.
+- **TapeCore, on envelopes** (no media needed), each "must not flag" with a test:
+  - a 3 s fade in and 9 s fade out in the master, and a 200 ms fade, are clean;
+  - silence and uncorrelated hiss in both are clean. With the quiet rule turned off, the hiss was flagged at 0:35–0:40, so the test catches it;
+  - a changed part (0:20–0:25) is found, and a change from 0:30 on reads "to the end".
+- **`TAPE_DIFFERS=1 testEveryRightPairIsClean`:** every right pair of the three folders (12 album, 4 new, First Patch 09).
+  - **195 sections, 0 flagged**, 7 undetermined (silent or inside a fade).
+  - **The weakest section is 0.79 of its pair's median** (0.60 absolute, 09 Mastermind at 0:15); sections are flagged below 0.60 of the median.
+  - Hot 04's weakest is 0.84 of its median, Fade Before 02's 0.92.
+  - The wrong versions sit at 0.41–0.44 of their median, so the threshold lies between 0.44 and 0.79.
+- **`TAPE_REVISIONS=1`:** wrong versions still flagged: First Patch 08 at 0:25–0:30, Second Light 04 at 0:20–0:25. The long version gives 0:30 to the end, toEnd (asserted).
+- **`TAPE_ALBUM=1`:** scores, and the export of all 12 (identical in range, within 0.011 ms), pass with the new match.
+- TapeCore: **193 tests, 0 failures**, 10 skipped (env-gated, run separately).
+- **Self-test** `scripts/selftest/sequence-premaster-differs.txt`, seven rows (three wrong on purpose, four of the new media):
+  - The three wrong ones are flagged on their rows; the edit reads "differs from 0:30 to the end. Probably a different edit."
+  - The fade, quiet and hot rows are clean.
+  - Go To lands at 0:22 and 0:27.
+  - Export is blocked, naming rows 01, 02, 03.
+  - Confirm on row 2 confirms only row 2.
+  - After Replace File on row 3 and a rewritten pre-master on row 2, both are unconfirmed again.
+  - Set Pre-master with the right revision on row 1 is checked and clean.
+  - With 2 and 3 confirmed, the export runs; the reference has both "Differs:" lines, and every file is identical in range.
+  - Confirmations survive reopening.
+  - Picture: `/tmp/tape-differs-rows.png`.
+
+### Known limits
+
+- **Hot 04 aligns at score 0.529**, just above the 0.50 threshold, though the offset is right (0.035 ms). A brick-wall limiter at −7 LUFS flattens the loudness envelope the match works on. A master hotter still could come out "not aligned" (never wrong, but not found). Worth a look later; not changed here.
+- On a narrow row the warning is cut off ("Probably a…"); the tooltip and the inspector show it in full.
+- A difference trimmed away by the row's trims still blocks until confirmed.
+- The check works on the master's file time, as the pairing sheet does, not on the row's trimmed time.
+
+## Master and pre-master per track: alignment robust against limiting and fades (Maik's spec)
+
+Tests ran on Xcode 26.2 (17C52), macOS 15.8.2 (24H232), Swift 6.2.3, arm64, Debug builds.
+
+### What I picked, and why
+
+The coarse match now compares the **spectral shape**: per 10 ms hop, the levels of eight octave bands (50 Hz to 12.8 kHz, a 43 ms window), each hop less the mean of its own bands. A limiter and a fade are a gain on every band at once, so the shape stays where it was.
+
+- Each band is also set to zero mean and unit spread over the file. A fixed EQ moves only a band's mean, so it drops out as well (the hard chain has a tilt EQ of ±4 to 8 dB).
+- Hops without music read zero, so silence agrees with nothing. That is what kept a master's fade from lining up with the pre-master's silence before.
+
+The shape alone was not enough on this media. The right place fits very well, at 0.83 to 0.99. But the test music repeats almost exactly bar for bar (the same drum pattern every beat, the bass and chords from a few values), so a shift of one bar fitted almost as well. The confidence came out at 0.16 to 0.4 on the hard pairs.
+
+Finer bands (a third, sixth or twelfth of an octave, windows up to 340 ms) did not fix that for the clipped masters. Neither did onsets: a limiter ducks the whole spectrum on every kick, so they move with the gain.
+
+So the match works in two stages:
+
+1. The shape is correlated over every shift of ±60 s at once (FFT). Its eight highest peaks, each more than a second apart, are the places the music could sit.
+2. At each place, the fit is the mean of the shape correlation and the **loudness** correlation. The loudness is compared only where both files have music, and outside the master's own fades as the existing fade rule finds them at that place.
+
+The loudness tells the places apart, because a song's sections change level. With silence and the master's fades left out, the loudness no longer lines a fade up with the pre-master's silence.
+
+**The fixed 15 s exclusion is gone.** The coarse match uses every hop of the master. The fine match takes its busy passages anywhere outside what the fade rule finds. Nothing else changed in the fine stage, so the accuracy is the same.
+
+**The confidence** keeps its formula: the best place's fit, scaled down when the second-best place comes within 0.15. The threshold stays 0.50.
+
+### Results, before and after
+
+Score and error against the true offset. "Before" is the build before this step (loudness envelope, 15 s edges excluded); "after" is this step. The LUFS values are Tape's measurement.
+
+| Pair | Score before | Error before | Score after | Error after |
+|---|---|---|---|---|
+| 01 Night Drive | 0.935 | 0.000 ms | 0.959 | 0.000 ms |
+| 02 Halo | 0.923 | 0.000 ms | 0.730 | 0.000 ms |
+| 03 Paper Moon | 0.942 | 0.005 ms | 0.957 | 0.005 ms |
+| 04 Saltwater | 0.966 | 0.000 ms | 0.978 | 0.000 ms |
+| 05 Glass House | 0.979 | 0.063 ms | 0.927 | 0.063 ms |
+| 06 Undertow | 0.872 | 0.096 ms | 0.776 | 0.095 ms |
+| 07 Fever Dream | 0.945 | 0.056 ms | 0.885 | 0.056 ms |
+| 08 Lantern | 0.898 | 0.159 ms | 0.872 | 0.156 ms |
+| 09 Mastermind | 0.775 | 0.122 ms | 0.759 | 0.121 ms |
+| 10 Low Tide | 0.813 | 0.078 ms | 0.800 | 0.079 ms |
+| 11 Northern Line | 0.841 | 0.071 ms | 0.806 | 0.074 ms |
+| 12 Goodnight | 0.896 | 0.067 ms | 0.871 | 0.068 ms |
+| First Patch 09 (right revision) | 0.976 | 0.166 ms | 0.934 | 0.164 ms |
+| Fade After 01 | 0.987 | 0.061 ms | 0.925 | 0.062 ms |
+| Fade Before 02 | 0.937 | 0.059 ms | 0.864 | 0.055 ms |
+| Quiet Parts 03 | 0.993 | 0.106 ms | 0.879 | 0.102 ms |
+| Hot 04 (pure limiter, −7.1 LUFS) | 0.529 | 0.035 ms | 0.743 | 0.023 ms |
+| **new** Hot 9 01 (−8.9 LUFS) | 0.886 | 0.023 ms | 0.938 | 0.025 ms |
+| **new** Hot 7 02 (−6.9 LUFS) | 0.629 | 0.021 ms | 0.753 | 0.019 ms |
+| **new** Hot 6 03 (−6.0 LUFS) | 0.880 | 0.025 ms | 0.838 | 0.026 ms |
+| **new** Hot 5 04 (−4.9 LUFS) | 0.929 | 0.013 ms | 0.851 | 0.013 ms |
+| **new** Long Fade 05 (30 s fade out, −8.5 LUFS) | **0.013** | **23 952 ms** | 0.860 | 0.015 ms |
+| **new** Short 06 (40 s long, −8.1 LUFS) | 0.897 | 0.018 ms | 0.924 | 0.017 ms |
+
+- **Every right pair is above 0.70.** The weakest is Halo at 0.730; before it was the 30 s fade at 0.013, which failed outright, and Hot 04 at 0.529. The largest error is 0.164 ms, against 0.166 ms before.
+- **Other tracks** (649 pairs across the four folders): the highest is 0.295 against 0.317 before. Within the album alone it is 0.220 against 0.180 (01 Night Drive against 12 Goodnight's pre-master). Every one stays well under 0.50.
+- **The unrelated file:** 0.065 against 0.081.
+- **Wrong revisions:** First Patch 08 against 09's master 0.868 (0.908 before); Second Light 04 0.798 (0.803). Both are still clear, and the difference check still flags them (0:25–0:30 and 0:20–0:25).
+- **The long version against the edit: 0.118, was 0.637.** It is now "Not aligned" on the row. An edit genuinely fits in two places, before and after the cut, and the shape sees both equally (fit 0.737 against 0.713). The offset it finds is still the right one (0.101 ms). Add Pre-masters… still shows its warning, "differs from 0:30 to the end. Probably a different edit", next to NOT ALIGNED. On the row, the warning appears once the offset is set by hand (self-test below). The export blocks it either way, as "not aligned" instead of "differs".
+
+Some easy pairs lost score (Halo 0.923 to 0.730, Quiet Parts 0.993 to 0.879). Their runner-up is a one-bar shift whose loudness also fits, and the loudness counts for half now, where it used to be everything.
+
+### The difference check (point 3)
+
+It stays on the loudness, unchanged. On the band shape the margin is narrower from both sides:
+
+| | Loudness (kept) | Band shape |
+|---|---|---|
+| Lowest right section, of its pair's median | 0.79 | 0.72 |
+| Changed sections of the wrong revisions | 0.31–0.44 | 0.52–0.63 |
+
+A changed bass line or chord moves the loudness pattern more than the octave-band balance. With the new folder, the right pairs come to 23 pairs and 259 sections, **0 flagged**, 14 undetermined. The weakest is still 0.79 of its median (09 Mastermind at 0:15). The 30 s fade reads 28.7 s; its last stretch lies under the −60 dB floor.
+
+### Speed (Debug build)
+
+- **Reading a file** takes about 70 ms now (one FFT per 10 ms hop), against about 6 ms before.
+- **One pair:** 32 ms against about 15 ms. Most of it is the fade rule at the eight places; a place that could not beat the second best even with a perfect loudness fit is skipped.
+- **Add Pre-masters…:** the album (12 masters, 13 files) pairs in 12.1 s, about twice as long as before by the test timings.
+- **The fade rule** was rewritten without optionals (same arithmetic, same results: the differs numbers above are unchanged). A file's loud level and z-scored shape are computed once per file.
+
+### Media
+
+`python3 scripts/selftest/make-premaster-hot.py` writes `/tmp/tape-hot`:
+
+- **Pre-master:** the music through a tilt EQ and a slow compressor.
+- **Master:** the pre-master through a gentle tilt, soft clipping and the fast brick-wall limiter, driven by bisection to the target loudness.
+
+A limiter alone leaves this bass-heavy music at about −6.5 LUFS, so the louder targets get harder clipping first (drive 1.5, 3, 6, 10 for −9, −7, −6, −5), as loud masters do.
+
+- **Long Fade 05:** at −8 LUFS, then a 30 s fade to −60 dB in the master's file.
+- **Short 06:** 40 s long, with 2 s and 6 s fades.
+
+The loudness meter in `premaster_media.lufs` (BS.1770 on the FFT grid) reads within 0.1 LU of Tape: Hot 04 at −7.18 against −7.1. Its first version cut the bass about 10 dB too hard (frequency in Hz where radians per second were needed). It was caught before any media was kept. The limiter moved into `premaster_media.py`, and `make-premaster-differs.py` writes byte-identical files with it.
+
+### Tests
+
+- **`TAPE_MARGINS=1 testAlignmentMarginsAcrossAllMedia` (new):** every master of the four folders against every pre-master file (675 pairs). Right pairs must be clear and within 1 ms; other tracks and the unrelated file must not be clear. It prints one line per pair, which is where the table comes from.
+- **`testTheShapeCorrelationOverEveryShiftIsTheDirectSum` (new):** the FFT correlation equals the direct sum at every shift.
+- **`TAPE_DIFFERS=1`** now includes `/tmp/tape-hot`.
+- **Totals:** `TAPE_ALBUM`, `TAPE_REVISIONS`, `TAPE_DIFFERS` and `TAPE_MARGINS` all pass; the full suite is **195 tests, 0 failures**.
+- **Self-test `scripts/selftest/sequence-premaster-hot.txt` (new):** Add Pre-masters… pairs all six by itself, scores 0.753 to 0.938, every offset within 0.026 ms of `truth.json`, every row clean. Picture: `/tmp/tape-hot-rows.png`.
+- **`sequence-premaster-differs.txt`:** row 3 (the edit) is now aligned by hand at 800.1 ms, after which it shows "differs from 0:30 to the end" as before. After Replace File, its hand offset asks for Confirm, the existing rule for hand-set offsets. Otherwise the results are unchanged: every exported file lines up within 0.007 ms, and the reference has both "Differs:" lines.
+- **`sequence-premaster-step3.txt`:** waits for the difference check before the export with the short pre-master. Without the wait, the plan caught the check still running.
+- **`sequence-premaster-step2.txt` (the album through Add Pre-masters…):** all twelve within 0.156 ms; the unrelated file stays unmatched at 0.065.
+
+### How to check
+
+1. Run `python3 scripts/selftest/make-premaster-hot.py` (about 30 s).
+2. In Tape, open a sequence and drop in the six masters from `/tmp/tape-hot/masters`.
+3. Use Sequence › Add Pre-masters… on `/tmp/tape-hot/premasters`. Each pair should show a score above 0.70; hover over a row for the offset, and compare it with `truth.json`.
+4. Play any row and press V: the pre-master stays on the beat.
+
+## Master and pre-master per track: looped music, edges, close calls (Maik's notes on the match)
+
+Tests ran on Xcode 26.2 (17C52), macOS 15.8.2 (24H232), Swift 6.2.3, arm64, Debug builds. Nothing staged or committed.
+
+### What was built
+
+- **Edges count.** At each place the coarse match tries, every second of the master (outside its own fades) where one file has music and the other is silent now costs the loudness 0.2. "Music" means not more than 40 dB under the file's loud level; "silent" means more than 50 dB under it, or before or after the pre-master file. The shape side counts too: it is now normalised by the master's whole shape energy, so master music that falls outside the pre-master file counts against a place, not just drops out.
+- **Why a cost and not part of the correlation.** My first try put the silent hops into the loudness correlation with their dB values. That made one wrong pair jump from 0.455 to 0.694, above the 0.50 threshold. The 40 s Short 06 master against Fade After 01's pre-master, at a place where the master's 6 s fade-out ran past the end of the pre-master: a falling level against silence correlates, so it read as agreement. A fixed cost per second has no such side.
+- **Close call.** When a match is not clear, its best fit is at least 0.60, and the difference check at the best place is clean, the match carries the second place too (refined like the first). The row then says **"Check alignment: two positions fit almost equally"** in orange, with both offsets, and offers Confirm and Align…. The first offset plays. The export blocks the row ("check alignment: two positions fit almost equally (+5.500 s and +15.499 s); Confirm the first or align by hand") until Confirm. Confirm is one undo step and survives reopening.
+- The status line under the title is too narrow for the sentence and two offsets (it truncates, with the full text in the tooltip as for other long warnings). So the row also shows an orange badge over its waveform with the full sentence and both offsets.
+- The tooltip, the inspector (both offsets, Confirm, Align…), Add Pre-masters… ("+5.500 s or +15.499 s") and Align Pre-master… (the other offset, and **Try Other**, which moves the offset there to listen) all say it. The reference file notes "+15.49924 s fit almost as well, this one was confirmed by ear".
+- **The edit stays "Not aligned".** It fits at 0.737 with the second place at 0.713, so it would pass the fit. But its difference check runs to the end, so it is not a close call.
+- **Model:** `PremasterSource.closeCall` (`other`, `gap`, `confirmed`), optional, no format change; older files read without it. Every automatic match taken replaces it, and an offset set by hand clears it.
+- **The 0.60 threshold** comes from the data. The best fit of any wrong pair (776 pairs of different tracks, 28 against the unrelated file) is 0.469 (Hot 9 01's master against Low Tide's pre-master). The lowest right pair is 0.743, and the margins test now asserts that no wrong pair reaches 0.60.
+
+### The loop test (point 1)
+
+`python3 scripts/selftest/make-premaster-loop.py` writes `/tmp/tape-loop`. Every file is the same 2 s bar at 120 BPM (kick, hats, a four-note bass, one chord), repeated with no fills. Pre-master: tilt EQ and compressor. Master: soft clip and the limiter to **−7.0 LUFS**. Each pre-master has extra silence at its head and tail.
+
+| Pair | What it tests | Before: score, gap | After: score, gap | Result |
+|---|---|---|---|---|
+| Loop 01 | 2:00, pre-master with 2.3 s / 3.1 s of silence; master starts 0.25 s into the music and ends 0.15 s before its end | 0.387, 0.064 | **0.903, 0.335** | right bar, 0.009 ms |
+| Loop Fade Out 02 | as 01, the master fades out over 8 s | 0.371, 0.061 | **0.899, 0.168** | right bar, 0.011 ms |
+| Loop Both Fades 03 | master fades in 4 s and out 8 s; the pre-master's music runs 5 s past both ends | 0.341, 0.057 | 0.396, 0.066 | **close call**: right bar first (0.011 ms), other at +15.499 s |
+
+- **Before**, all three were "Not aligned", though the best place happened to be the right bar.
+- **Loop 03** is ambiguous by design. With 5 s of music beyond each end and the master's own fades left out, about a dozen bar positions fit. The second place is whichever of them scores next, here five bars later.
+- **Loop 02** became clear only because part of the fade's upper end faces the pre-master's silence one bar later. If the pre-master had run on under the whole fade, it would have been a close call too.
+
+### The gap between best and second best, every test pair
+
+Gap = fit at the best place less fit at the best other place more than a second away. The confidence is lowered when the gap is under 0.15.
+
+| Pair | Score before | Gap before | Score after | Gap after | Error |
+|---|---|---|---|---|---|
+| 01 Night Drive | 0.959 | 0.199 | 0.959 | 0.268 | 0.000 ms |
+| 02 Halo | 0.730 | 0.116 | **0.947** | 0.188 | 0.000 ms |
+| 03 Paper Moon | 0.957 | 0.201 | 0.957 | 0.276 | 0.005 ms |
+| 04 Saltwater | 0.978 | 0.257 | 0.978 | 0.367 | 0.000 ms |
+| 05 Glass House | 0.927 | 0.265 | 0.927 | 0.366 | 0.063 ms |
+| 06 Undertow | 0.776 | 0.249 | 0.776 | 0.275 | 0.095 ms |
+| 07 Fever Dream | 0.885 | 0.316 | 0.885 | 0.316 | 0.056 ms |
+| 08 Lantern | 0.872 | 0.204 | 0.872 | 0.268 | 0.156 ms |
+| 09 Mastermind | 0.759 | 0.249 | 0.759 | 0.331 | 0.121 ms |
+| 10 Low Tide | 0.800 | 0.248 | 0.800 | 0.319 | 0.079 ms |
+| 11 Northern Line | 0.806 | 0.263 | 0.806 | 0.382 | 0.074 ms |
+| 12 Goodnight | 0.871 | 0.255 | 0.871 | 0.316 | 0.068 ms |
+| First Patch 09 (right revision) | 0.934 | 0.268 | 0.934 | 0.371 | 0.164 ms |
+| First Patch 08 against 09's master (wrong revision) | 0.868 | 0.170 | 0.868 | 0.322 | 0.164 ms |
+| Second Light 04 against 05's master (wrong revision) | 0.798 | 0.236 | 0.798 | 0.315 | 0.070 ms |
+| Long Way Home, long version against the edit | 0.118 | 0.024 | 0.118 | 0.024 | 0.101 ms (Not aligned) |
+| Fade After 01 | 0.925 | 0.301 | 0.925 | 0.301 | 0.062 ms |
+| Fade Before 02 | 0.864 | 0.259 | 0.864 | 0.263 | 0.055 ms |
+| Quiet Parts 03 | 0.879 | 0.356 | 0.877 | 0.833 | 0.102 ms |
+| Hot 04 (−7.1 LUFS) | 0.743 | 0.345 | 0.743 | 0.435 | 0.023 ms |
+| Hot 9 01 (−8.9 LUFS) | 0.938 | 0.290 | 0.938 | 0.386 | 0.025 ms |
+| Hot 7 02 (−6.9 LUFS) | 0.753 | 0.290 | 0.753 | 0.390 | 0.019 ms |
+| Hot 6 03 (−6.0 LUFS) | 0.838 | 0.334 | 0.838 | 0.441 | 0.026 ms |
+| Hot 5 04 (−4.9 LUFS) | 0.851 | 0.322 | 0.851 | 0.419 | 0.013 ms |
+| Long Fade 05 (30 s fade out) | 0.860 | 0.324 | 0.860 | 0.327 | 0.015 ms |
+| Short 06 (40 s) | 0.924 | 0.420 | 0.924 | 0.425 | 0.017 ms |
+| Loop 01 | 0.387 | 0.064 | 0.903 | 0.335 | 0.009 ms |
+| Loop Fade Out 02 | 0.371 | 0.061 | 0.899 | 0.168 | 0.011 ms |
+| Loop Both Fades 03 | 0.341 | 0.057 | 0.396 | 0.066 | 0.011 ms (close call) |
+
+- **No gap got smaller.** The smallest among right pairs that should be clear is now Loop Fade Out 02 at 0.168, then Halo at 0.188. Halo's score rose from 0.730 to 0.947: its second place was a shift whose edges did not fit.
+- **Other tracks:** highest score 0.310 (Saltwater's master against Low Tide's pre-master), against 0.295 before; highest fit 0.469. **The unrelated file:** 0.108 (was 0.065), fit 0.111.
+- **Two different loop files** are the same loop, so they are printed as "same loop" and not counted as wrong pairs. Where the other file has silence at its edges they line up clearly (0.895 to 0.903); against Loop 03's pre-master, whose music runs past the edges, they are close calls.
+
+### The differs check on the new masters
+
+The differs check stays clean on both:
+- Hot 6 03 (−6.0 LUFS): lowest section 0.84, which is 0.95 of its median.
+- Hot 5 04 (−4.9 LUFS): lowest section 0.88, which is 0.93 of its median.
+
+All 26 right pairs (now with the loops) come to 331 sections, **0 flagged**, 19 undetermined. The weakest is still 0.79 of its median (09 Mastermind at 0:15). The loops are 0.99 of their median throughout, and the fades read 3.93 s for 4 s and 7.8 s for 8 s.
+
+### Tests
+
+- **`TAPE_MARGINS=1`** now covers `/tmp/tape-loop` too (58 files, 811 pairs) and prints the gap for every pair. Rules:
+  - Right pairs must be clear, not close calls, and within 1 ms.
+  - A truth marked "close call" must be one, with one of its two places within 1 ms.
+  - The edit must be neither clear nor a close call.
+  - No wrong pair may fit at 0.60 or more.
+- **`TAPE_DIFFERS=1`** includes the loops.
+- **`testACloseCallPlaysTheBetterPlaceAndWaitsForConfirm` (new)** checks the model:
+  - a close call plays and waits;
+  - it saves and reads back;
+  - Confirm ends the wait;
+  - a new or clear match replaces it, and a hand offset is never one;
+  - an older file reads without one.
+- **Totals:** `TAPE_ALBUM`, `TAPE_REVISIONS`, `TAPE_DIFFERS` and `TAPE_MARGINS` all pass, **196 tests, 0 failures**.
+- **Self-test `scripts/selftest/sequence-premaster-loop.txt` (new)** passes:
+  - Add Pre-masters… pairs all three by name;
+  - rows 1 and 2 are aligned and clean within 0.011 ms;
+  - row 3 is a close call (other +15.49924 s, gap 0.066) and the export names it;
+  - after Confirm the export runs: three pre-masters, every frame outside the fades identical to the pre-master;
+  - after reopening it is still confirmed.
+  - Picture: `/tmp/tape-loop-rows.png`.
+- **Unchanged results:** `sequence-premaster-hot`, `-differs`, `-step1`, `-step2`, `-step3` and `-revisions` all give the same results as before.
+- **Speed:** the 811 pairs of the margins test take 59.5 s, against 57.1 s before.
+
+### How to check
+
+1. Run `python3 scripts/selftest/make-premaster-loop.py` (a few seconds).
+2. In Tape, open a sequence and drop in the three masters from `/tmp/tape-loop/masters`. Use Sequence › Add Pre-masters… on `/tmp/tape-loop/premasters`.
+   - Rows 1 and 2 show "pre-master +2.550 s" and "+1.950 s".
+   - Row 3 shows the orange "Check alignment: two positions fit almost equally · +5.500 s (plays) or +15.499 s".
+3. Export Pre-master… names row 3. Press Confirm on row 3 (or in the inspector), and the export goes through. Align… on row 3 shows the other offset with Try Other, to listen there.
+4. Switch to Pre-master and play across a bar line of row 1 with V: it stays on the beat.
+
+## Closing an untitled document: Tape's own question (Maik's request)
+
+Built on Xcode 26.2, macOS 15.8.2, Debug. Nothing staged or committed.
+
+### Where recordings of an untitled document live
+
+- A new document is a package in `~/Library/Application Support/Tape/Untitled/Untitled <date and time>.tape`. Recording writes straight into its `sources/` folder, and so do processed audio and Consolidate.
+- Imported or dropped files (timeline and sequence) are only referenced where they are. They are never copied into the package.
+- Closing without saving deletes the whole package, recordings included. Save… moves the package to the chosen place, recordings and all.
+- A crash or force quit leaves the package in place, and it opens again at the next start.
+
+### The question
+
+The old question was Tape's own `NSAlert`, not the system's: "Untitled documents are kept only until you close them", with Save, Cancel and Delete. It is now one shared question (`MainWindowController.saveQuestion`), used when closing a window and when quitting.
+
+- **No audio of its own** (empty `sources/`):
+  - Text: "Your audio files stay where they are. Only the unsaved document is discarded."
+  - Buttons: Save… (Return), Cancel (Escape), Don't Save (Command D).
+- **With audio of its own:**
+  - Text: "This document holds 2 recordings that exist nowhere else. If you don't save, they are deleted." It reads "1 recording … exists … it is" for one.
+  - Buttons: Save… (Return), Cancel (Escape), Delete Recordings (Command Delete, marked destructive).
+- **The number** is every audio file in the package's `sources/` (`TapeDocument.ownAudioFiles`): exactly what is deleted. That includes takes removed from the timeline, takes undone, and processed audio.
+- **Return on a sheet:** AppKit moves Return from the first button to the window's default button, which is Save….
+- **Quitting** asks each untitled document with something in it, in turn, with the same question. Cancel on any of them stops the quit. Don't Save or Delete Recordings drops that document and its package, so it no longer opens again at the next start.
+- **Changed from before:** the old quit question for untitled documents ("Save Session… / Export Audio… / Quit", after which they reopened next time) is gone. A saved document with changes not exported still gets "Export the audio of … before quitting?", unchanged.
+
+### Tests (self-test scripts, all pass)
+
+- **`close-question-files.txt` (case 1):** a sequence of two files from `/tmp/tape-loop`.
+  - The question has the right text and keys.
+  - Escape keeps the window open, and Command Delete does nothing.
+  - Command D closes it and the package is gone.
+  - Both files have the same size, modification date and checksum before and after.
+- **`close-question-recordings.txt` (case 2):** two takes (`testrecording`: a copy of a file added exactly as a finished recording).
+  - The text says "2 recordings", and Delete Recordings is destructive.
+  - Return opens the save panel; cancelling it keeps the document.
+  - Command D does nothing.
+  - Command Delete closes it, and the package is gone with both takes.
+  - The file the takes were copied from is untouched.
+- **`close-question-quit.txt`:** three documents (empty, a sequence from files, one take).
+  - The empty one is not asked.
+  - Escape on the first question cancels the quit.
+  - Asked again: case 1 with Command D, then case 2 with "1 recording … exists … it is" and Command Delete. The quit goes on, both packages are gone, and the files on disk are unchanged.
+- **`quit-ask.txt`** now saves its document first (`saveas`) and still covers the export question for saved documents. Unchanged otherwise.
+- New self-test commands: `alert` (now with text, keys and destructive), `alertkey`, `closewindow`, `savepanel cancel`, `testrecording`, `untitled`, `package`, `stamp`, `saveas`. `RecordEngine.Recording` got a public `init`.
+
+### How to check
+
+1. Open a new document and drop two files into a sequence. Close it: the question says your files stay. Press Command D, and the files are where they were.
+2. Open a new document and record two takes. Close it: "This document holds 2 recordings…", with a red Delete Recordings button.
+3. With both kinds open, press Command Q: each one is asked in turn.
+
+## Closing an untitled document: follow-up (quit, Trash, test folder)
+
+Built on Xcode 26.2, macOS 15.8.2, Debug. Nothing staged or committed. This section replaces the quit behaviour, the deletion and the `quit-ask.txt` note in the section above.
+
+### Quit is back to what it was
+
+- Quitting never asks the save question and never deletes a document that holds something. `askBeforeQuit` is back to its previous text: "Save this session or export its audio before quitting?" with Save Session…, Export Audio…, Cancel and Quit for untitled documents, and the export question for saved ones.
+- Untitled documents stay in `~/Library/Application Support/Tape/Untitled/` and open again at the next start.
+- An empty untitled document is removed at quit without a question. **This is new:** before, an empty one was remembered and opened again as an empty window.
+- The save question appears only when you close a window.
+
+### Case 2 moves the package to the Trash
+
+- Text: "This document holds 2 recordings that exist nowhere else. If you don't save, they go to the Trash." For one, it reads "… 1 recording that exists … it goes to the Trash."
+- Buttons: Save… (Return), Cancel (Escape), Move to Trash (Command Delete, destructive).
+- The whole package goes to the Trash (`FileManager.trashItem`), so you can put it back and open it again. Saves are flushed first. Nothing is written into it afterwards.
+- If the move fails, the window stays open and an alert reads "The document could not be moved to the Trash", followed by the reason and "It stays open, with its recordings. Save it, or try again."
+- Case 1 (Don't Save) still removes the package directly. It holds no audio, only `project.json` and peaks.
+
+### What the number counts: the origin of each source
+
+`project.json` could not tell recordings, processed audio and consolidated copies apart. Consolidate overwrote the original path, and undone takes are not listed at all. So I stopped and asked; you chose an origin per source, with three conditions. It is built that way.
+
+- **The field:** `SourceRef.origin` is optional. It is `recorded` (record and overdub), `processed(from:)` (the id of the source the process read), or `consolidated(path:bookmark:)` (the original, kept when Consolidate repoints the source). No new format number.
+  - A build since `a0f27be` that opens such a document sees a field it doesn't know, so it opens the document without saving over it.
+  - 0.10.0 is older than that check: it drops the field when it saves. The document then counts by the next rule.
+- **No origin** (older documents, a document an older build saved, a file not listed anywhere): it counts as an audio file that exists nowhere else, and the noun becomes "audio files".
+- **Recordings** count, including takes no longer on the timeline. The document remembers the sources it had since opening, so an undone take keeps its origin. After the document is opened again, an undone take has none and counts as an audio file.
+- **Processed audio follows its root**, through chains of processes. Made from a recording still in the package, it adds nothing, and its take counts as on the timeline. Made from a file on disk, it is case 1.
+  - One addition of mine: if the root is gone (the take removed by Clean Up Sources, or the file deleted from disk), the processed file is the only copy left and counts as an audio file.
+- **Consolidated copies:** while the original is on disk (by path or bookmark), case 1. Once it is gone, the copy counts, and the noun is "audio files".
+- The counting is `OwnAudio` in TapeCore, with unit tests in `OwnAudioTests`.
+
+Wordings:
+
+- Off the timeline: "This document holds 3 recordings that exist nowhere else, 1 of them no longer on the timeline. If you don't save, they go to the Trash."
+  - For one recording: ", no longer on the timeline".
+  - For all of them: ", none of them still on the timeline".
+- Processed audio only: "Your audio files stay where they are. The processing you applied in this document is discarded with it." with the case-1 buttons.
+- Audio files: "This document holds 3 audio files that exist nowhere else. If you don't save, they go to the Trash." For one: "1 audio file that exists … it goes".
+
+### Tests
+
+- Self-tests now use their own Untitled folder, `/tmp/tape-selftest/Untitled`: Debug only, and only when launched by `scripts/selftest.sh`. The script empties it before and after a run. It no longer touches `~/Library/Application Support/Tape/Untitled/`, so a Tape you have open at the same time is safe.
+- **Release check:** a Release build has none of `testrecording`, `alertkey`, `stampown`, `closewindow`, `TapeSelfTest` or `tape-selftest` in its binary; the Debug build has them. `SelfTest.swift`, the test folder and `lastTrashed` are all inside `#if DEBUG`. The only addition reachable in Release is the public `init` of `RecordEngine.Recording`.
+- `scripts/selftest/make-basic-media.py` writes `/tmp/tape-m6-a.wav`, `/tmp/tape-m6-b.wav` and `/tmp/tape-m3.wav` again; a restart empties `/tmp`. The loop files come from `make-premaster-loop.py`.
+
+All pass:
+
+- **`close-question-files.txt` (case 1):**
+  - The text and keys are right.
+  - Escape keeps the window open. Command Delete is not handled. Command D closes it.
+  - The package is gone. Both files have the same size, modification date and checksum before and after.
+- **`close-question-recordings.txt` (case 2):**
+  - The text reads "2 recordings … they go to the Trash", and Move to Trash is on Command Delete, marked destructive.
+  - Return opens the save panel, and cancelling it keeps the document. Command D is not handled.
+  - After Command Delete, the package is in the Trash with `project.json`. Both takes have the same size, date and checksum as before the close.
+  - The test then removes it from the Trash.
+- **`close-question-quit.txt`:** three documents: an empty one, a sequence from files, and one take.
+  - Quit shows the old question twice (no save question), and Quit goes on.
+  - After the simulated restart, the empty package is gone. The other two exist and are open again: the take is intact, and the files on disk are unchanged.
+- **`quit-ask.txt`:** restored to how it was before this work, and it passes unchanged.
+- **`close-question-offtimeline.txt`:** three takes, the last one undone, one processed with Remove DC.
+  - The text reads "3 recordings …, 1 of them no longer on the timeline"; the processed file adds nothing.
+  - After Command Delete, the Trash holds all three takes and the processed file, checksums unchanged.
+- **`close-question-processed.txt`:** a file from disk processed with Remove DC.
+  - The text is the processing one, with Don't Save. Command Delete is not handled; Command D removes the package.
+  - The file on disk is unchanged.
+- **`close-question-audiofiles.txt`:**
+  - Three consolidated files are case 1 while the originals exist. After they are deleted, the text reads "3 audio files that exist nowhere else", with Move to Trash.
+  - A take whose origin was dropped, as an older build saves it, reads "1 audio file that exists nowhere else". It goes to the Trash with the take unchanged.
+- **`new-twice.txt`:** two new documents in the same second get two packages.
+- TapeCore: 204 tests pass, including the 8 new ones in `OwnAudioTests`.
+- Release check, repeated after these changes: `ownaudio`, `removefile` and `droporigins` are not in the Release binary either.
+
+### Fixed along the way
+
+- `isEmpty` looked only at the project, so a document whose only take had been undone counted as empty and was deleted on close without a question. It now also checks `sources/`.
+- Two new documents within the same second got the same package name, so the second Command N opened the first document again instead of a new one. The second one is now named "Untitled <time> 2.tape".
+
+### Note
+
+`~/Library/Application Support/Tape/Untitled/` still holds five old packages from 12 to 22 November, all with no audio of their own (3.6 to 35 MB, mostly peaks). I left them alone.
+
+## Closing an untitled project: part 2
+
+Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed.
+
+### What works
+
+**1. No untitled project gets lost.**
+- At launch, Tape opens every package in `Untitled/` that holds something, whether it is in the reopen list or not. Empty packages are removed. The reopen list now matters only for saved projects.
+- A package that fails to open stays in the folder. The others open anyway. Then an alert says "An unsaved project could not be opened" (or "N unsaved projects…"), lists the names, and adds "They stay in Tape's Untitled folder.", with OK and Show in Finder.
+- **Lock:**
+  - Each open package holds a `flock` on `.tape-lock` in its root. The file is never in `sources/` and never counts as audio.
+  - The lock is taken before the empty check, so a second Tape at launch neither opens nor removes a package that is locked.
+  - Opened by hand, a locked package shows "“X” is open in another Tape." and "A project can be open in only one Tape at a time. Close it there first."
+  - If the lock cannot be taken for any other reason (no lock support, a read-only volume or package), the package opens as before, without a message.
+  - A clean close removes the lock file, and so does quit. Save… and Save As… keep or retake the lock at the new place. Move to Trash works while the lock is held.
+  - The system releases the lock when the process dies.
+  - Only builds from now on take the lock. 0.10.0 does not.
+
+**2. A consolidated copy whose original changed** counts like a missing one.
+- Consolidate now stores the original's size and modification date (`origin.consolidated.size`, `.modified`).
+- A different size, or a date more than 1 ms off, makes the copy "1 audio file that exists nowhere else".
+- Older documents without the two fields keep the existence-only rule.
+
+**3. Closing or quitting during a recording** first stops and finishes the take. The question then counts it as a recording.
+- Quit stops the recording even if you then cancel the quit. The take is complete either way.
+
+**4. "Project" everywhere,** with a single "…" character in all button titles of both questions and in the help.
+- Close question: "Save this project before closing?" with Save Project….
+- Quit question: "Save this project or export its audio before quitting?" with "The project has no name yet…". Buttons: Save Project…, Export Audio…, Cancel, Quit.
+- Trash failure: "The project could not be moved to the Trash".
+
+**5. One track: the audio file first.** This applies when all regions are on one track and there is no sequence.
+- Title: "Export the audio before closing?"
+- Buttons: Export Audio… (Return), Save Project… (Command S), Cancel (Escape), then Don't Save (Command D) or Move to Trash (Command Delete).
+- Texts:
+  - Files from disk: "Your original file stays as it is. Export Audio… writes your edits to a new file. Save Project… keeps them editable." The plural reads "Your original files stay as they are."
+  - Own audio: "This project holds 1 recording that exists nowhere else. Export Audio… writes the timeline to a file. Save Project… keeps the whole recording and your edits." The plural is "the whole recordings"; the off-timeline wording is as before.
+- **Export settings:**
+  - Export Audio… opens the export sheet on Mix with no preset.
+  - From disk: the file's own format, rate and depth, its folder, and the name "<name> edit".
+  - A recording: the record strip's container and format at the project rate, named after the region.
+  - These settings are not saved as your export defaults.
+- **After the export:**
+  - A finished whole Mix export closes the window without a second question. If the package holds audio that exists nowhere else, it goes to the Trash; otherwise it is removed.
+  - Cancel or a failure leaves everything open.
+- **Writing over the original** now renders to a hidden file next to it and swaps it in with one `rename`. Before, the original was deleted first and then replaced, which left a moment with no file. This applies to every export.
+- **No question at all:**
+  - One untouched file from disk: one region over the whole file from 0, no gain or fades, track and master at 0, no processing. An undone edit counts as untouched.
+  - A project whose whole timeline was exported as Mix and not changed since. Any timeline change clears the mark, and the mark lives in memory only.
+  - With audio that exists nowhere else, an export to AAC, to 16 bit, to a lower rate than the sources, or to fewer channels does not set the mark.
+  - The quit question skips these projects too.
+- Two tracks, or a sequence, get the project question as before, with no Export Audio… button.
+
+### How to check
+
+Regenerate the media after a restart: `python3 scripts/selftest/make-basic-media.py` and `python3 scripts/selftest/make-premaster-loop.py`. Then run `scripts/selftest.sh scripts/selftest/<name>.txt 90` and read `/tmp/tape-selftest.log`.
+
+| Test | Shows |
+|---|---|
+| `launch-folder.txt` | an unlisted package opens; "Untitled Empty" is gone; "Untitled Broken" is named and still there |
+| `scripts/selftest-two-tapes.sh` | two Debug processes: B's launch skips A's packages (also A's empty one); opening by hand shows the message; after `kill -9` of A, B opens it with the take intact |
+| `close-question-changed-original.txt` | a consolidated copy, its original rewritten: "1 audio file that exists nowhere else" |
+| `close-while-recording.txt` | the take is complete (file and project 100800 frames) and the question says "1 recording" |
+| `close-export-file.txt` | Return opens the export (WAV 24 bit 48 kHz, "/tmp/tape-close", "take-from-disk edit"); the export holds the trim (240000 frames); the original has the same size, date and checksum; the package is gone |
+| `close-export-recording.txt` | Command S opens the save panel ("Untitled.tape"); Return exports; the package is in the Trash, the take unchanged |
+| `close-export-replace.txt` | export onto the 119.6 s original, trimmed to 60 s; a watcher read the path 9072 times: two states, the old and the new file, headers right, never missing; the result has 2880000 frames and opens |
+| `close-no-question.txt` | untouched closes at once; an undone edit closes at once; exported whole closes at once; a split after the export asks again; selection and range exports do not count; an AAC export of a take does not count, WAV 24 bit does, and the take goes to the Trash without a question |
+| `close-question-twotracks.txt` | two tracks: "Save this project before closing?" with no Export Audio… button |
+| `quit-ask.txt` | an untouched file is not asked; edited, it is; after a whole export it is not; after a split it is again |
+
+All other close and quit tests still pass with the new texts: `close-question-files`, `-recordings`, `-offtimeline`, `-processed`, `-audiofiles`, `-quit` and `new-twice`. `close-question-recordings` now uses Command S for the save panel, because Return is Export Audio… there. TapeCore passes 211 tests, with 0 failures. That includes `OwnAudioTests` (10) and the new `PackageLockTests` (5). The Release binary has none of the new test commands (`makepackage`, `takeinfo`, `closestate`, `openpackage`, `waitfile`, `TapeSelfTestLog`, …).
+
+By hand:
+
+- Open a WAV, trim it, and close the window: you get the audio question, and Return opens the export in the file's folder.
+- Open a WAV, change nothing, and close: the window closes at once.
+- Start a second Tape (for example `open -n` on the app) and open an untitled package of the first one: you get the message.
+
+### Calls I made
+
+- Fewer channels than the sources (a mono layout) also counts as a reduced copy.
+- Only a finished *whole Mix* export from the close question closes the window. A selection or range export leaves it open.
+- `hasUnexportedChanges` compares against the project as opened, so after a reopen it would say "unchanged". The no-question rule therefore uses its own in-memory mark, not that.
+- Self-test commands that need no window (`quit`, `trashed`, `package`, `stamp`, `spawned`, …) now also run after the last window has closed.
+
+### Note
+
+Your `Untitled/` folder's five old packages (12 to 22 November) each hold regions. They are not in the reopen list, so they have not opened so far. Under the new rule, the next launch opens all five. Close them with Don't Save, or move them out of the folder, if you don't need them.

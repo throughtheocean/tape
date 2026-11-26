@@ -143,23 +143,42 @@ public struct PremasterSource: Codable, Equatable, Hashable, Sendable {
     /// The master's and pre-master's content (`SequenceFile.contentID`) the offset was found, set or confirmed for.
     /// A new bounce or replacement of either is aligned again; an offset set by hand is kept but marked for checking.
     public var alignedVersions: [UUID]?
+    /// Where master and pre-master stop following each other, for the files and offset it was found for.
+    public var difference: PremasterDifference?
+    /// The last automatic match found two places fitting almost equally; `offset` is the better one. For the files
+    /// of `alignedVersions`, like the match; a new match replaces it, an offset set by hand ends it.
+    public var closeCall: PremasterCloseCall?
 
     public init(file: SequenceFile, offset: Double? = nil, confidence: Double? = nil, setByHand: Bool = false,
-                alignedVersions: [UUID]? = nil) {
+                alignedVersions: [UUID]? = nil, difference: PremasterDifference? = nil, closeCall: PremasterCloseCall? = nil) {
         self.file = file
         self.offset = offset
         self.confidence = confidence
         self.setByHand = setByHand
         self.alignedVersions = alignedVersions
+        self.difference = difference
+        self.closeCall = closeCall
     }
 
-    /// Whether `offset` is used: set by hand, or found by a clear automatic match.
+    /// Whether `offset` is used: set by hand, found by a clear automatic match, or the better place of a close call.
     public var isAligned: Bool {
         guard offset != nil else { return false }
-        return setByHand || (confidence ?? 0) >= PremasterAlignment.clearConfidence
+        return setByHand || closeCall != nil || (confidence ?? 0) >= PremasterAlignment.clearConfidence
     }
 
-    private enum Keys: String, CodingKey { case file, offset, confidence, setByHand, alignedVersions }
+    /// A close call not confirmed yet.
+    public var isCloseCall: Bool { !setByHand && closeCall.map { !$0.confirmed } ?? false }
+
+    /// The automatic match `match` for `versions` becomes the offset; it is no longer set by hand.
+    public mutating func take(_ match: PremasterAlignment.Match, versions: [UUID]?) {
+        offset = match.offset
+        confidence = match.confidence
+        setByHand = false
+        alignedVersions = versions
+        closeCall = match.alternative.map { PremasterCloseCall(other: $0, gap: match.correlation - match.runnerUp) }
+    }
+
+    private enum Keys: String, CodingKey { case file, offset, confidence, setByHand, alignedVersions, difference, closeCall }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -168,6 +187,8 @@ public struct PremasterSource: Codable, Equatable, Hashable, Sendable {
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
         setByHand = try c.decodeIfPresent(Bool.self, forKey: .setByHand) ?? false
         alignedVersions = try c.decodeIfPresent([UUID].self, forKey: .alignedVersions)
+        difference = try c.decodeIfPresent(PremasterDifference.self, forKey: .difference)
+        closeCall = try c.decodeIfPresent(PremasterCloseCall.self, forKey: .closeCall)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -177,6 +198,113 @@ public struct PremasterSource: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(confidence, forKey: .confidence)
         if setByHand { try c.encode(true, forKey: .setByHand) }
         try c.encodeIfPresent(alignedVersions, forKey: .alignedVersions)
+        try c.encodeIfPresent(difference, forKey: .difference)
+        try c.encodeIfPresent(closeCall, forKey: .closeCall)
+    }
+}
+
+/// Two places of a pre-master fitting its master almost equally: the offset plays, `other` is the second place.
+/// Waits for a Confirm (which says the offset is the right one) before the export takes it.
+public struct PremasterCloseCall: Codable, Equatable, Hashable, Sendable {
+    /// Seconds, as `PremasterSource.offset`.
+    public var other: Double
+    /// How much better the offset fits than `other` (`Match.correlation` less `runnerUp`).
+    public var gap: Double
+    public var confirmed: Bool
+
+    public init(other: Double, gap: Double, confirmed: Bool = false) {
+        self.other = other
+        self.gap = gap
+        self.confirmed = confirmed
+    }
+}
+
+/// The difference check of one pair of files at one offset: where the master and its pre-master stop following
+/// each other, in seconds of the master, and whether that was confirmed. A confirmation belongs to these files: when
+/// either changes the check runs again and the confirmation is gone.
+public struct PremasterDifference: Codable, Equatable, Hashable, Sendable {
+    public struct Span: Codable, Equatable, Hashable, Sendable {
+        public var start: Double
+        public var end: Double
+        public init(start: Double, end: Double) { self.start = start; self.end = end }
+    }
+
+    /// The master's and pre-master's `contentID` it was found for.
+    public var versions: [UUID]
+    public var offset: Double
+    public var spans: [Span]
+    /// The last span runs to the end of the master: probably a different edit.
+    public var toEnd: Bool
+    public var confirmed: Bool
+
+    public init(versions: [UUID], offset: Double, spans: [Span], toEnd: Bool = false, confirmed: Bool = false) {
+        self.versions = versions
+        self.offset = offset
+        self.spans = spans
+        self.toEnd = toEnd
+        self.confirmed = confirmed
+    }
+
+    public var differs: Bool { !spans.isEmpty }
+
+    /// Whether it was found for these files at this offset.
+    public func holds(versions: [UUID], offset: Double) -> Bool {
+        self.versions == versions && abs(self.offset - offset) < 1e-7
+    }
+
+    /// The same finding: a confirmation of one carries over to the other.
+    public func sameFinding(_ other: PremasterDifference) -> Bool {
+        versions == other.versions && toEnd == other.toEnd && spans.count == other.spans.count
+            && zip(spans, other.spans).allSatisfy { abs($0.start - $1.start) < 0.01 && abs($0.end - $1.end) < 0.01 }
+    }
+
+    /// "0:25–0:30, 0:40–0:45", or "from 0:30 to the end" for a last span that runs to the end.
+    public var text: String {
+        func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+        return spans.enumerated().map { i, s in
+            toEnd && i == spans.count - 1 ? "from \(clock(s.start)) to the end" : "\(clock(s.start))–\(clock(s.end))"
+        }.joined(separator: ", ")
+    }
+
+    /// "at 0:25–0:30", or "from 0:30 to the end".
+    public var place: String { toEnd && spans.count == 1 ? text : "at \(text)" }
+
+    /// What the row says.
+    public var warning: String {
+        guard differs else { return "" }
+        if toEnd && spans.count == 1 { return "differs \(text). Probably a different edit." }
+        return "differs from the master \(place)" + (toEnd ? ". Probably a different edit." : "")
+    }
+
+    private enum Keys: String, CodingKey { case versions, offset, spans, toEnd, confirmed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        versions = try c.decode([UUID].self, forKey: .versions)
+        offset = try c.decode(Double.self, forKey: .offset)
+        spans = try c.decodeIfPresent([Span].self, forKey: .spans) ?? []
+        toEnd = try c.decodeIfPresent(Bool.self, forKey: .toEnd) ?? false
+        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(versions, forKey: .versions)
+        try c.encode(offset, forKey: .offset)
+        if !spans.isEmpty { try c.encode(spans, forKey: .spans) }
+        if toEnd { try c.encode(true, forKey: .toEnd) }
+        if confirmed { try c.encode(true, forKey: .confirmed) }
+    }
+}
+
+public extension PremasterAlignment.Difference {
+    /// What a row keeps of this check, for `versions` at `offset`; a confirmation of `previous` carries over when the
+    /// finding is the same for the same files.
+    func stored(versions: [UUID], offset: Double, previous: PremasterDifference?) -> PremasterDifference {
+        var d = PremasterDifference(versions: versions, offset: offset,
+                                    spans: ranges.map { .init(start: $0.lowerBound, end: $0.upperBound) }, toEnd: toEnd)
+        if let previous, previous.confirmed, previous.sameFinding(d) { d.confirmed = true }
+        return d
     }
 }
 

@@ -13,7 +13,8 @@ final class SelfTest {
     private let scriptPath: String
     private weak var app: AppDelegate?
     private var log = ""
-    private let logURL = URL(fileURLWithPath: "/tmp/tape-selftest.log")
+    /// `-TapeSelfTestLog <file>` gives a second Tape running at the same time its own log.
+    private let logURL = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "TapeSelfTestLog") ?? "/tmp/tape-selftest.log")
 
     init(scriptPath: String, app: AppDelegate) {
         self.scriptPath = scriptPath
@@ -56,6 +57,20 @@ final class SelfTest {
         }
     }
 
+    /// Packages reported by `untitled`, for `package` to look at after they closed.
+    private var packages: [String] = []
+    /// The helper process started by `spawn`.
+    private var spawned: Process?
+
+    private func stampLine(_ url: URL) -> String {
+        let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let data = (try? Data(contentsOf: url)) ?? Data()
+        var sum: UInt64 = 1469598103934665603
+        for b in data { sum = (sum ^ UInt64(b)) &* 1099511628211 }
+        return String(format: "stamp %@: %d bytes, modified %.3f, checksum %016llx", url.lastPathComponent, v?.fileSize ?? -1,
+                      v?.contentModificationDate?.timeIntervalSince1970 ?? 0, sum)
+    }
+
     private var front: MainWindowController? {
         app?.controllers.first { $0.window === NSApp.mainWindow } ?? app?.controllers.last
     }
@@ -82,11 +97,18 @@ final class SelfTest {
         }
         if !word.isEmpty { parts.append(word) }
         let args = Array(parts.dropFirst())
-        guard let c = front, let command = parts.first else { return }
+        guard let command = parts.first else { return }
+        // After the last window closed, the commands that need none still run.
+        guard let c = front else {
+            if Self.windowless.contains(command) {
+                try await windowless(command, args)
+            } else {
+                write("\(command): no window")
+            }
+            return
+        }
         let editor = c.editor
         switch command {
-        case "new":
-            app?.newDocument(nil)
         case "import":
             c.importAudio(urls: args.map { URL(fileURLWithPath: $0) })
         case "drop":
@@ -106,8 +128,6 @@ final class SelfTest {
             }
             let point = metal.convert(NSPoint(x: x(rest[0], c.editor), y: y), to: nil)
             write("drop accepted \(c.dropFiles(rest.dropFirst(2).map { URL(fileURLWithPath: $0) }, at: point, keepBoth: keep))")
-        case "wait":
-            try await Task.sleep(nanoseconds: UInt64((Double(args.first ?? "1") ?? 1) * 1e9))
         case "waitLoaded":
             for _ in 0..<600 {
                 let d = c.tapeDocument
@@ -209,12 +229,6 @@ final class SelfTest {
             write("export finished, sheet open \(c.window?.attachedSheet != nil) status '\(c.exportSession?.status ?? c.lastExportStatus)'")
         case "context":
             context(args, controller: c)
-        case "fileinfo":
-            for path in args { fileInfo(path) }
-        case "files":
-            let dir = args.first ?? "/tmp"
-            let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
-            write("files in \(dir): \(names.count): \(names.joined(separator: ", "))")
         case "compare":
             compare(args, controller: c)
         case "sequence":
@@ -251,12 +265,220 @@ final class SelfTest {
             write("askquit: \(pending.count) document(s) to ask about; front untitled \(c.tapeDocument.isUntitled) changed since export \(c.tapeDocument.hasUnexportedChanges)")
             app?.askBeforeQuit(pending[...]) { [weak self] go in self?.write("askquit: quit \(go ? "goes on" : "cancelled")") }
         case "alert":
-            write("alert '\(c.openAlert?.messageText ?? "none")' buttons \(c.openAlert?.buttons.map(\.title) ?? [])")
+            guard let alert = app?.controllers.lazy.compactMap(\.openAlert).first else { return write("alert none") }
+            func key(_ b: NSButton) -> String {
+                // On a sheet AppKit takes Return off the first button and gives it to the window as its default button.
+                if alert.window.defaultButtonCell === b.cell { return "Return" }
+                let k = b.keyEquivalent
+                let name = k == "\r" ? "Return" : k == "\u{1b}" ? "Escape" : k == "\u{8}" ? "Delete" : k.uppercased()
+                return k.isEmpty ? "no key" : (b.keyEquivalentModifierMask.contains(.command) ? "Command " : "") + name
+            }
+            write("alert '\(alert.messageText)' text '\(alert.informativeText)' buttons "
+                  + alert.buttons.map { "[\($0.title): \(key($0))\($0.hasDestructiveAction ? ", destructive" : "")]" }.joined(separator: " "))
+        case "alertbutton":
+            // alertbutton <title>: clicks that button of the open alert, whichever window it is on.
+            let title = args.joined(separator: " ")
+            guard let owner = app?.controllers.first(where: { $0.openAlert != nil }),
+                  let button = owner.openAlert?.buttons.first(where: { $0.title == title }) else { return write("alertbutton: no '\(title)'") }
+            button.performClick(nil)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("alertbutton '\(title)': alert now \(app?.controllers.lazy.compactMap(\.openAlert).first.map { "'\($0.messageText)'" } ?? "closed")")
+        case "alertkey":
+            // alertkey return|escape|cmd-d|cmd-delete: the key pressed in the open alert.
+            guard let owner = app?.controllers.first(where: { $0.openAlert != nil }), let alert = owner.openAlert,
+                  let arg = args.first else { return write("alertkey: no alert") }
+            let (chars, flags): (String, NSEvent.ModifierFlags) = switch arg {
+            case "return": ("\r", [])
+            case "escape": ("\u{1b}", [])
+            case "cmd-d": ("d", .command)
+            case "cmd-s": ("s", .command)
+            case "cmd-delete": ("\u{8}", .command)
+            default: ("", [])
+            }
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                         windowNumber: alert.window.windowNumber, context: nil, characters: chars,
+                                         charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 0)!
+            let handled: Bool
+            if arg == "return", let cell = alert.window.defaultButtonCell {
+                cell.performClick(nil)
+                handled = true
+            } else {
+                handled = alert.window.performKeyEquivalent(with: event)
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("alertkey \(arg): handled \(handled); alert now \(owner.openAlert.map { "'\($0.messageText)'" } ?? "closed"); "
+                  + "sheet \(owner.window?.attachedSheet.map { String(describing: type(of: $0)) } ?? "none")")
+        case "savepanel":
+            // savepanel [cancel]: what the save panel left open by Save Project… offers; cancel closes it.
+            if let panel = c.window?.attachedSheet as? NSSavePanel {
+                write("savepanel: name '\(panel.nameFieldStringValue)' types \(panel.allowedContentTypes.map(\.identifier))")
+                if args.first == "cancel" { panel.cancel(nil) }
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("savepanel: sheet \(c.window?.attachedSheet.map { String(describing: type(of: $0)) } ?? "none")")
+        case "restart":
+            // restart [nolist]: a quit and the next start; nolist starts as if the settings had no list at all.
+            guard let app else { break }
+            let keep = app.restartForSelfTest(withList: args.first != "nolist")
+            try await Task.sleep(nanoseconds: 500_000_000)
+            write("restart: kept \(keep.map { ($0 as NSString).lastPathComponent }); open now "
+                  + "\(app.controllers.map { "\($0.tapeDocument.package.url.lastPathComponent) (\($0.tapeDocument.ownAudioFiles.count) own audio)" }); "
+                  + "could not open \(app.launchFailures)")
+        case "makepackage":
+            // makepackage empty|broken <name>: a package in the Untitled folder that no Tape has open.
+            guard args.count >= 2 else { break }
+            let url = TapeDocument.untitledDirectory.appendingPathComponent(args.dropFirst().joined(separator: " ") + ".tape")
+            if args[0] == "empty" {
+                _ = try TapePackage.create(at: url)
+            } else {
+                try FileManager.default.createDirectory(at: url.appendingPathComponent("sources"), withIntermediateDirectories: true)
+                try Data("not a project".utf8).write(to: url.appendingPathComponent("project.json"))
+            }
+            if !packages.contains(url.path) { packages.append(url.path) }
+            write("makepackage \(args[0]) \(url.lastPathComponent)")
+        case "marker":
+            // marker <file>: writes the front package's path there, for another process to read.
+            guard let path = args.first else { break }
+            try c.tapeDocument.package.url.path.write(toFile: path, atomically: true, encoding: .utf8)
+            write("marker \(path)")
+        case "openpackage":
+            // openpackage <path|@file>: opened by hand, as from the Finder; @file reads the path from a marker.
+            guard let app, var path = args.first else { break }
+            if path.hasPrefix("@") { path = (try? String(contentsOfFile: String(path.dropFirst()), encoding: .utf8)) ?? "" }
+            let url = URL(fileURLWithPath: path)
+            let before = app.lastOpenElsewhere
+            app.openURLs([url])
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let open = app.controllers.contains { $0.tapeDocument.package.url.standardizedFileURL.path == url.standardizedFileURL.path }
+            write("openpackage \(url.lastPathComponent): open here \(open); message "
+                  + "\(app.lastOpenElsewhere != before ? "'\(app.lastOpenElsewhere ?? "")'" : "none"); \(app.controllers.count) window(s)")
+        case "spawn":
+            // spawn <command> <args>...: a helper process that runs on its own (a file watcher); `spawned` waits for it.
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = args
+            try p.run()
+            spawned = p
+            write("spawned \(args.first ?? "")")
+        case "closestate":
+            let d = c.tapeDocument
+            write("closestate: one file \(d.playsAsOneFile), untouched file \(d.isUntouchedFile), exported whole \(d.exportedWhole), "
+                  + "nothing to lose \(d.nothingToLose), quit question \(c.needsQuitQuestion)")
+        case "takeinfo":
+            // takeinfo: each recording in the project: frames in its file against the frames the project knows.
+            for ref in c.tapeDocument.project.sources where ref.origin == .recorded {
+                let url = c.tapeDocument.package.resolve(ref)
+                let frames = (try? AVAudioFile(forReading: url))?.length ?? -1
+                write("takeinfo \(ref.name): file \(frames) frames, project \(ref.frameCount) frames, complete \(frames == ref.frameCount && frames > 0)")
+            }
+        case "stampown":
+            // stampown: size, date and checksum of each audio file in the front document's own sources/.
+            for url in c.tapeDocument.ownAudioFiles { write(stampLine(url)) }
+        case "closewindow":
+            c.window?.performClose(nil)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("closewindow: \(app?.controllers.contains { $0 === c } == true ? "still open" : "closed")")
+        case "testrecording":
+            // testrecording <audio file>: a recording made of a copy of the file, as if just recorded, at the start of track 1.
+            guard let path = args.first, let f = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else { return write("testrecording: no file") }
+            let target = c.tapeDocument.newSourceFile(base: "Take", ext: (path as NSString).pathExtension)
+            try? FileManager.default.createDirectory(at: c.tapeDocument.package.sourcesURL, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: target.url)
+            let rec = RecordEngine.Recording(url: target.url, frames: f.length, preRollFrames: 0, sampleRate: f.fileFormat.sampleRate,
+                                             channelCount: Int(f.fileFormat.channelCount), dropouts: 0)
+            c.tapeDocument.addRecording(fileName: target.name, result: rec, at: 0, track: c.tapeDocument.project.tracks[0].id)
+            write("testrecording: \(target.name); own audio \(c.tapeDocument.ownAudioFiles.count)")
+        case "untitled":
+            let d = c.tapeDocument
+            if !packages.contains(d.package.url.path) { packages.append(d.package.url.path) }
+            write("untitled \(d.isUntitled): package \(d.package.url.lastPathComponent) own audio \(d.ownAudioFiles.map(\.lastPathComponent)); "
+                  + "\(app?.controllers.count ?? 0) window(s)")
+        case "ownaudio":
+            let o = c.tapeDocument.ownAudio
+            write("ownaudio: \(o.count) exist nowhere else (\(o.recordings) recordings, \(o.otherAudio) other audio), "
+                  + "\(o.offTimeline) off the timeline; \(o.processed) processed, \(o.copies) copies with their original; "
+                  + "origins \(c.tapeDocument.project.sources.map { $0.origin.map { "\($0)".components(separatedBy: "(").first! } ?? "none" })")
+        case "droporigins":
+            // droporigins: the document as an older build saves it back, without the origin of its sources.
+            c.tapeDocument.dropOriginsForSelfTest()
+            write("origins dropped")
+        default:
+            if Self.windowless.contains(command) {
+                try await windowless(command, args)
+            } else {
+                write("unknown command \(command)")
+            }
+        }
+    }
+
+    private static let windowless: Set<String> = ["new", "wait", "files", "fileinfo", "launch", "waitfile", "trashed", "package",
+                                                  "stamp", "removefile", "spawned", "quit"]
+
+    /// Commands that need no window, so they run after the last one closed too.
+    private func windowless(_ command: String, _ args: [String]) async throws {
+        switch command {
+        case "spawned":
+            // spawned [seconds]: waits for the helper to finish.
+            let limit = Double(args.first ?? "30") ?? 30
+            var waited = 0.0
+            while spawned?.isRunning == true, waited < limit {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                waited += 0.1
+            }
+            write("spawned finished \(spawned?.isRunning == false), status \(spawned?.terminationStatus ?? -1)")
+        case "new":
+            app?.newDocument(nil)
+        case "wait":
+            try await Task.sleep(nanoseconds: UInt64((Double(args.first ?? "1") ?? 1) * 1e9))
+        case "fileinfo":
+            for path in args { fileInfo(path) }
+        case "files":
+            let dir = args.first ?? "/tmp"
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+            write("files in \(dir): \(names.count): \(names.joined(separator: ", "))")
+        case "launch":
+            // launch: what a start opens from the Untitled folder, run in this Tape (a self-test start skips it).
+            guard let app else { break }
+            let before = Set(app.controllers.map { ObjectIdentifier($0) })
+            app.openAtLaunch(saved: [])
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let opened = app.controllers.filter { !before.contains(ObjectIdentifier($0)) }
+            let folder = ((try? FileManager.default.contentsOfDirectory(atPath: TapeDocument.untitledDirectory.path)) ?? []).sorted()
+            write("launch: opened \(opened.map(\.tapeDocument.package.url.lastPathComponent)); could not open \(app.launchFailures); "
+                  + "folder \(folder)")
+        case "waitfile":
+            // waitfile <file> [seconds]: until another process writes it.
+            guard let path = args.first else { break }
+            let limit = Double(args.count > 1 ? args[1] : "60") ?? 60
+            var waited = 0.0
+            while !FileManager.default.fileExists(atPath: path), waited < limit {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                waited += 0.1
+            }
+            write("waitfile \((path as NSString).lastPathComponent): \(FileManager.default.fileExists(atPath: path) ? "there" : "timed out")")
+        case "trashed":
+            // trashed: where the last package went in the Trash and its audio files; then removed from the Trash.
+            guard let url = TapeDocument.lastTrashed else { return write("trashed: none") }
+            let inTrash = url.path.contains("/.Trash/")
+            write("trashed: \(url.lastPathComponent) in the Trash \(inTrash), project.json \(FileManager.default.fileExists(atPath: url.appendingPathComponent("project.json").path))")
+            let files = ((try? FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent("sources").path)) ?? []).sorted()
+            for f in files where !f.hasPrefix(".") { write(stampLine(url.appendingPathComponent("sources").appendingPathComponent(f))) }
+            if inTrash { try? FileManager.default.removeItem(at: url) }
+        case "package":
+            // package: whether each package `untitled` reported is still there.
+            for p in packages { write("package \((p as NSString).lastPathComponent): \(FileManager.default.fileExists(atPath: p) ? "exists" : "gone")") }
+        case "stamp":
+            // stamp <file>...: size, modification date and a checksum, to tell a touched file.
+            for p in args { write(stampLine(URL(fileURLWithPath: p))) }
+        case "removefile":
+            // removefile <path>...: the file is gone from disk, as if deleted in the Finder.
+            for p in args { try? FileManager.default.removeItem(atPath: p) }
+            write("removed \(args.map { ($0 as NSString).lastPathComponent })")
         case "quit":
             flushLog()
             NSApp.terminate(nil)
         default:
-            write("unknown command \(command)")
+            break
         }
     }
 
@@ -546,7 +768,8 @@ final class SelfTest {
         let s = session.settings
         write("export: preset \(session.preset?.id ?? "none") locked \(session.isLocked) scope \(session.scope.rawValue) "
               + "\(s.container.rawValue) \(s.sampleFormat.rawValue) \(Int(s.sampleRate)) \(s.layout.rawValue) dither \(s.dither) "
-              + "pattern '\(session.pattern)' start \(session.startIndex) summary '\(session.summary)' problem '\(session.problem ?? "")'")
+              + "pattern '\(session.pattern)' start \(session.startIndex) summary '\(session.summary)' problem '\(session.problem ?? "")'"
+              + (session.start.map { " from the close question, folder \($0.directory?.path ?? "panel default")" } ?? ""))
     }
 
     /// `context <x> <y> [item title]`: opens the timeline context menu there and performs the item.
@@ -1041,6 +1264,7 @@ final class SelfTest {
             write("  reference \(referenceURL?.lastPathComponent ?? "missing") lists \(pres) of \(plan.tracks.count) pre-master paths, "
                   + "\(masters) master paths, \(offsets.count) offsets; tracklist first line: \(tracklist.split(separator: "\n").first ?? "")")
             for line in offsets.prefix(3) { write("   " + line) }
+            for line in reference.components(separatedBy: "\n") where line.contains("Differs:") { write("   " + line) }
             for t in plan.tracks {
                 let url = delivery.appendingPathComponent("tracks").appendingPathComponent(t.fileName)
                 guard let w = try? SequenceFile.read(url) else { write("  \(t.number): not readable"); continue }
@@ -1155,10 +1379,11 @@ final class SelfTest {
         case "aligned":
             let started = Date()
             for _ in 0..<2400 {
-                if d.aligningEntry == nil, !e.sequence.entries.contains(where: d.needsAlignment) { break }
+                if d.aligningEntry == nil, d.checkingEntry == nil, !e.sequence.entries.contains(where: d.needsAlignment),
+                   !e.sequence.entries.contains(where: d.needsDifferenceCheck) { break }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
-            write(String(format: "sequence aligned after %.1f s", Date().timeIntervalSince(started)))
+            write(String(format: "sequence aligned and checked after %.1f s", Date().timeIntervalSince(started)))
             var truth: [String: Double] = [:]
             if args.count > 1, let data = FileManager.default.contents(atPath: args[1]),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -1175,6 +1400,7 @@ final class SelfTest {
                 case .aligning: status = "aligning"
                 case .notAligned: status = "NOT ALIGNED"
                 case .check: status = "CHECK (file changed, set by hand)"
+                case let .closeCall(_, other): status = String(format: "CLOSE CALL (other %+.5f s, gap %.3f)", other, p.closeCall?.gap ?? -1)
                 case let .aligned(_, byHand): status = byHand ? "aligned by hand" : "aligned"
                 }
                 var line = String(format: "  %@ %@: pre-master %@ offset %@ match %.2f %@", n, entry.title, p.file.fileName,
@@ -1188,6 +1414,13 @@ final class SelfTest {
                 }
                 if let take = d.take(entry, .premaster) {
                     for w in take.coverageWarnings { line += " | \(w)" }
+                }
+                switch d.premasterDifference(entry) {
+                case let .differs(diff)?: line += " | " + (diff.confirmed ? "difference \(diff.place) CONFIRMED" : diff.warning.uppercased())
+                case .clean?: line += " | clean"
+                case .checking?: line += " | checking"
+                case .failed?: line += " | check FAILED"
+                case nil: break
                 }
                 write(line)
             }
@@ -1247,6 +1480,17 @@ final class SelfTest {
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
             c.rowAction(id, .confirm)
             write("sequence confirm \(args[1]): status \(e.sequence.entry(id).map { "\(d.premasterStatus($0))" } ?? "?"); undo '\(d.undoManager.undoActionName)'")
+        case "goto" where args.count >= 2:
+            guard let r = row(args[1]), let id = r.itemID, let slot = e.sequenceTimeline.slot(id) else { return write("sequence: no row \(args[1])") }
+            c.rowAction(id, .goToDifference)
+            let rate = e.sequenceTimeline.rate
+            write(String(format: "sequence goto %@: playhead %.2f s into the row (%.2f s of the master file)", args[1],
+                         Double(e.playhead - slot.position) / rate, Double(e.playhead - slot.position + slot.sourceIn) / rate))
+        case "confirmdiff" where args.count >= 2:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            c.rowAction(id, .confirmDifference)
+            let state = e.sequence.entry(id).flatMap { d.premasterDifference($0) }.map { "\($0)" } ?? "none"
+            write("sequence confirmdiff \(args[1]): \(state); undo '\(d.undoManager.undoActionName)'")
         case "tooltip" where args.count >= 2:
             guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
             write("sequence tooltip \(args[1]): " + (c.timeline.sequenceView.list.toolTip(entry) ?? "none").replacingOccurrences(of: "\n", with: " | "))

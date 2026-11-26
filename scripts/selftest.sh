@@ -5,8 +5,9 @@
 cd "$(dirname "$0")/.."
 SCRIPT="$1"
 LIMIT="${2:-120}"
-UNTITLED="$HOME/Library/Application Support/Tape/Untitled"
-before=$(ls "$UNTITLED" 2>/dev/null)
+# The Debug build puts a self-test's untitled documents here, never in ~/Library/Application Support/Tape/Untitled.
+UNTITLED=/tmp/tape-selftest/Untitled
+rm -rf "$UNTITLED"
 # Settings a script changes (device, pre-roll, monitoring, view) are put back afterwards.
 DOMAIN=com.runningoncliffs.tape
 SETTINGS=$(mktemp -t tape-settings)
@@ -24,7 +25,5 @@ defaults delete $DOMAIN 2>/dev/null
 defaults import $DOMAIN "$SETTINGS"
 rm -f "$SETTINGS"
 cat /tmp/tape-selftest.log
-# Remove packages the run created.
-for p in $(comm -13 <(echo "$before") <(ls "$UNTITLED" 2>/dev/null) | tr '\n' '\0' | xargs -0 -I{} echo "{}" | sed 's/ /%20/g'); do
-  rm -rf "$UNTITLED/${p//\%20/ }"
-done
+# Remove the packages the run created.
+rm -rf "$UNTITLED"

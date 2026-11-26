@@ -226,36 +226,189 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard tapeDocument.isUntitled else { return true }
+        // A take running into this window is finished first, so the question counts it as a recording.
+        RecordController.shared.editorClosing(editor)
         if tapeDocument.isEmpty { return true }
-        let alert = NSAlert()
-        alert.messageText = "Save this document before closing?"
-        alert.informativeText = "Untitled documents are kept only until you close them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Delete")
-        alert.beginSheetModal(for: sender) { response in
-            MainActor.assumeIsolated {
-                switch response {
-                case .alertFirstButtonReturn:
-                    self.runSavePanel { saved in if saved { sender.close() } }
-                case .alertThirdButtonReturn:
-                    self.discardOnClose = true
-                    sender.close()
-                default:
-                    break
+        let ownAudio = tapeDocument.ownAudio
+        let audioFirst = tapeDocument.playsAsOneFile
+        if tapeDocument.nothingToLose { return closeLosingNothing(sender, ownAudio: ownAudio, now: true) }
+        askToSave(ownAudio: ownAudio, audioFirst: audioFirst) { answer in
+            switch answer {
+            case .export:
+                self.exportForClose = { exported in
+                    if exported { _ = self.closeLosingNothing(sender, ownAudio: self.tapeDocument.ownAudio, now: false) }
                 }
+                // The question's sheet is still attached while this runs.
+                DispatchQueue.main.async {
+                    self.presentExport(scope: .mix, region: nil, start: self.closeExportStart(ownAudio))
+                    if self.exportSheet == nil { self.exportForClose = nil }
+                }
+            case .save: self.runSavePanel { saved in if saved { sender.close() } }
+            case .discard: _ = self.closeLosingNothing(sender, ownAudio: ownAudio, now: false)
+            case .cancel: break
             }
         }
         return false
     }
 
+    /// Closes without keeping the package: to the Trash when it holds audio that exists nowhere else, removed
+    /// otherwise. `now`: from `windowShouldClose`, which closes the window itself when this returns true.
+    private func closeLosingNothing(_ window: NSWindow, ownAudio: OwnAudio, now: Bool) -> Bool {
+        if ownAudio.count > 0 {
+            do {
+                try tapeDocument.moveToTrash()
+                trashedOnClose = true
+            } catch {
+                showTrashFailure(error, window: window)
+                return false
+            }
+        } else {
+            discardOnClose = true
+        }
+        if !now { window.close() }
+        return true
+    }
+
+    /// The package could not go to the Trash: the project stays open, and says why.
+    private func showTrashFailure(_ error: Error, window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = "The project could not be moved to the Trash"
+        alert.informativeText = "\(error.localizedDescription)\n\nIt stays open, with its recordings. Save it, or try again."
+        alert.addButton(withTitle: "OK")
+        openAlert = alert
+        alert.beginSheetModal(for: window) { _ in MainActor.assumeIsolated { self.openAlert = nil } }
+    }
+
+    enum SaveAnswer { case export, save, discard, cancel }
+
+    /// The question when an untitled project's window closes (never on quitting). `audioFirst` (one track, see
+    /// `TapeDocument.playsAsOneFile`) offers an audio file first, the project second; otherwise only the project.
+    /// Without audio that exists only in its package, not saving only drops the project; with such audio, the
+    /// package goes to the Trash, and the button says so.
+    static func saveQuestion(ownAudio: OwnAudio, audioFirst: Bool, originals: Int = 1) -> (NSAlert, [SaveAnswer]) {
+        let alert = NSAlert()
+        var answers: [SaveAnswer] = []
+        if audioFirst {
+            alert.messageText = "Export the audio before closing?"
+            alert.informativeText = exportQuestionText(ownAudio, originals: originals)
+            alert.addButton(withTitle: "Export Audio\u{2026}")
+            let save = alert.addButton(withTitle: "Save Project\u{2026}")
+            save.keyEquivalent = "s"
+            save.keyEquivalentModifierMask = .command
+            answers = [.export, .save]
+        } else {
+            alert.messageText = "Save this project before closing?"
+            alert.informativeText = saveQuestionText(ownAudio)
+            alert.addButton(withTitle: "Save Project\u{2026}")
+            answers = [.save]
+        }
+        let keeps = ownAudio.count == 0
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: keeps ? "Don\u{2019}t Save" : "Move to Trash")
+        discard.keyEquivalent = keeps ? "d" : "\u{8}"
+        discard.keyEquivalentModifierMask = .command
+        discard.hasDestructiveAction = !keeps
+        return (alert, answers + [.cancel, .discard])
+    }
+
+    /// Recordings are named as such; once any other audio exists only here (no known origin, a copy whose original
+    /// is gone or changed), all of it is "audio files".
+    static func saveQuestionText(_ own: OwnAudio) -> String {
+        let n = own.count
+        if n == 0 {
+            return own.processed > 0
+                ? "Your audio files stay where they are. The processing you applied in this project is discarded with it."
+                : "Your audio files stay where they are. Only the unsaved project is discarded."
+        }
+        return holdsText(own) + ". If you don\u{2019}t save, \(n == 1 ? "it goes" : "they go") to the Trash."
+    }
+
+    static func exportQuestionText(_ own: OwnAudio, originals: Int) -> String {
+        let n = own.count
+        if n == 0 {
+            return (originals > 1 ? "Your original files stay as they are." : "Your original file stays as it is.")
+                + " Export Audio\u{2026} writes your edits to a new file. Save Project\u{2026} keeps them editable."
+        }
+        let noun = own.otherAudio > 0 ? "audio file" : "recording"
+        return holdsText(own) + ". Export Audio\u{2026} writes the timeline to a file. Save Project\u{2026} keeps the whole "
+            + (n == 1 ? noun : noun + "s") + " and your edits."
+    }
+
+    /// "This project holds 3 recordings that exist nowhere else, 1 of them no longer on the timeline".
+    private static func holdsText(_ own: OwnAudio) -> String {
+        let n = own.count
+        let noun = own.otherAudio > 0 ? "audio file" : "recording"
+        var text = n == 1 ? "This project holds 1 \(noun) that exists nowhere else"
+                          : "This project holds \(n) \(noun)s that exist nowhere else"
+        let off = own.offTimeline
+        if off > 0 {
+            text += n == 1 ? ", no longer on the timeline"
+                : off == n ? ", none of them still on the timeline"
+                : ", \(off) of them no longer on the timeline"
+        }
+        return text
+    }
+
+    /// Asks `saveQuestion` as a sheet on this window.
+    func askToSave(ownAudio: OwnAudio, audioFirst: Bool, _ answer: @escaping (SaveAnswer) -> Void) {
+        guard let window else { return answer(.cancel) }
+        let originals = Set(tapeDocument.project.sources.compactMap { ref -> String? in
+            if case let .external(path, _) = ref.location { return path }
+            return nil
+        }).count
+        let (alert, answers) = Self.saveQuestion(ownAudio: ownAudio, audioFirst: audioFirst, originals: originals)
+        openAlert = alert
+        alert.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated {
+                self.openAlert = nil
+                let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                answer(answers.indices.contains(index) ? answers[index] : .cancel)
+            }
+        }
+    }
+
+    /// Export Audio… from the close question. A recording takes the record strip's format; a file from disk its own
+    /// format and folder, under a name that is never the original's.
+    private func closeExportStart(_ own: OwnAudio) -> ExportSession.Start {
+        let s = AppSettings.shared
+        let p = tapeDocument.project
+        if own.count == 0, let original = originalFile() {
+            let base = original.deletingPathExtension().lastPathComponent
+            return ExportSession.Start(settings: ExportSession.settings(of: original, fallback: s.exportSettings),
+                                       fileName: base + " edit", directory: original.deletingLastPathComponent())
+        }
+        let settings = ExportSettings(container: s.recordContainer, sampleFormat: s.recordSampleFormat, sampleRate: editor.sessionRate,
+                                      layout: .session, bitRate: s.exportSettings.bitRate, dither: s.exportSettings.dither)
+        return ExportSession.Start(settings: settings, fileName: p.regions.first?.name ?? "Untitled", directory: nil)
+    }
+
+    /// The file on disk the first region plays, through what was processed from it.
+    private func originalFile() -> URL? {
+        let p = tapeDocument.project
+        var ref = p.regions.first.flatMap { p.source($0.sourceId) }
+        var seen = Set<UUID>()
+        while let r = ref, !seen.contains(r.id) {
+            seen.insert(r.id)
+            if case .external = r.location { return tapeDocument.package.resolve(r) }
+            guard case let .processed(from)? = r.origin else { return nil }
+            ref = p.source(from)
+        }
+        return nil
+    }
+
+    private var exportForClose: ((Bool) -> Void)?
+
     private var discardOnClose = false
+    /// The package went to the Trash: nothing may be written to its old place.
+    private var trashedOnClose = false
 
     func windowWillClose(_ notification: Notification) {
         RecordController.shared.editorClosing(editor)
         editor.playback.shutdown()
-        tapeDocument.flushSaves()
-        if tapeDocument.isUntitled, tapeDocument.isEmpty || discardOnClose { tapeDocument.deletePackage() }
+        if !trashedOnClose { tapeDocument.flushSaves() }
+        if !trashedOnClose, tapeDocument.isUntitled, tapeDocument.isEmpty || discardOnClose { tapeDocument.deletePackage() }
+        tapeDocument.releaseLock()
         onClose?(self)
     }
 
@@ -570,9 +723,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         premasterSession = nil
     }
 
-    private func presentExport(scope: ExportScopeKind?, region: UUID?) {
+    private func presentExport(scope: ExportScopeKind?, region: UUID?, start: ExportSession.Start? = nil) {
         guard let window, exportSheet == nil, window.attachedSheet == nil else { return }
-        let session = ExportSession(editor: editor, scope: scope, onlyRegion: region)
+        let session = ExportSession(editor: editor, scope: scope, onlyRegion: region, start: start)
         let close: () -> Void = { [weak self] in
             guard let self, let sheet = self.exportSheet else { return }
             window.endSheet(sheet)
@@ -584,13 +737,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.chooseAndExport(in: sheet, destination: self.exportDestination) { ok in
                 self.lastExportStatus = session.status
                 guard ok else { return }
-                self.tapeDocument.markExported()
+                // Only the whole timeline as one mix counts as exported: not a range, a selection or single regions.
+                let whole = session.exportsWholeTimeline
+                if whole { self.tapeDocument.markExported(session.settings) }
                 close()
                 self.finishExportForQuit(true)
+                self.finishExportForClose(whole)
             }
         }, close: { [weak self] in
             close()
             self?.finishExportForQuit(false)
+            self?.finishExportForClose(false)
         })
         let sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
         sheet.appearance = NSAppearance(named: .darkAqua)
@@ -601,9 +758,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: Quit
 
-    /// Something worth keeping that is not saved under a name or not exported since it changed.
+    /// Something worth keeping that is not saved under a name or not exported since it changed. An untitled
+    /// project with nothing to lose (an untouched file from disk, or exported whole and unchanged) is not asked
+    /// about; it stays in the folder and opens again all the same.
     var needsQuitQuestion: Bool {
-        !tapeDocument.isEmpty && (tapeDocument.isUntitled || tapeDocument.hasUnexportedChanges)
+        guard !tapeDocument.isEmpty else { return false }
+        if tapeDocument.isUntitled { return !tapeDocument.nothingToLose }
+        return tapeDocument.hasUnexportedChanges
     }
 
     private var exportForQuit: ((Bool) -> Void)?
@@ -614,7 +775,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         done?(exported)
     }
 
-    /// Asks whether to save the session or export its audio first; `done(true)` lets the quit go on.
+    private func finishExportForClose(_ exported: Bool) {
+        let done = exportForClose
+        exportForClose = nil
+        done?(exported)
+    }
+
+    /// Asks whether to save the project or export its audio first; `done(true)` lets the quit go on.
     func askBeforeQuit(_ done: @escaping (Bool) -> Void) {
         guard let window else { return done(true) }
         window.makeKeyAndOrderFront(nil)
@@ -622,14 +789,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let untitled = tapeDocument.isUntitled
         let alert = NSAlert()
         if untitled {
-            alert.messageText = "Save this session or export its audio before quitting?"
-            alert.informativeText = "The session has no name yet. It opens again next time, but is kept only until you close it."
-            alert.addButton(withTitle: "Save Session...")
+            alert.messageText = "Save this project or export its audio before quitting?"
+            alert.informativeText = "The project has no name yet. It opens again next time, but is kept only until you close it."
+            alert.addButton(withTitle: "Save Project\u{2026}")
         } else {
             alert.messageText = "Export the audio of \u{201C}\(tapeDocument.displayName)\u{201D} before quitting?"
-            alert.informativeText = "The session is saved. Its changes since it was opened or last exported are not in an audio file yet."
+            alert.informativeText = "The project is saved. Its changes since it was opened or last exported are not in an audio file yet."
         }
-        alert.addButton(withTitle: "Export Audio...")
+        alert.addButton(withTitle: "Export Audio\u{2026}")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit")
         openAlert = alert
@@ -638,8 +805,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 self.openAlert = nil
                 let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 switch alert.buttons.indices.contains(index) ? alert.buttons[index].title : "Cancel" {
-                case "Save Session...": self.runSavePanel { saved in done(saved) }
-                case "Export Audio...":
+                case "Save Project\u{2026}": self.runSavePanel { saved in done(saved) }
+                case "Export Audio\u{2026}":
                     self.exportForQuit = done
                     // The question's sheet is still attached while this runs.
                     DispatchQueue.main.async {

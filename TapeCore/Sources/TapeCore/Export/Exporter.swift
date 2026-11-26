@@ -323,8 +323,12 @@ public enum Exporter {
                           settings: settings, fileChannels: fileChannels, to: temps, isCancelled: isCancelled, progress: progress)
             }
             for (temp, final) in zip(temps, finals) {
-                try? FileManager.default.removeItem(at: final)
-                try FileManager.default.moveItem(at: temp, to: final)
+                // rename(2) puts the new file over an existing one in one step: at every moment the path holds
+                // either the complete old file or the complete new one.
+                if rename(temp.path, final.path) != 0 {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: final.path,
+                                                                    NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)])
+                }
             }
         } catch {
             for t in temps { try? FileManager.default.removeItem(at: t) }

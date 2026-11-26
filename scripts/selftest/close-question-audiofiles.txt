@@ -1,0 +1,41 @@
+# Audio that exists nowhere else without being a known recording is named "audio files".
+# 1. Three files consolidated into an untitled document: while the originals are on disk it is case 1 ("Only the
+#    unsaved document is discarded.", Don't Save); once they are deleted, "This document holds 3 audio files that exist
+#    nowhere else. If you don't save, they go to the Trash." with Move to Trash.
+# 2. A take in a document an older build saved back without the origin: "This document holds 1 audio file that exists
+#    nowhere else. If you don't save, it goes to the Trash."; Command Delete moves it to the Trash, take unchanged.
+wait 1
+new
+sequence testfile copy /tmp/tape-m6-a.wav /tmp/tape-own-a.wav
+sequence testfile copy /tmp/tape-m6-a.wav /tmp/tape-own-b.wav
+sequence testfile copy /tmp/tape-m6-b.wav /tmp/tape-own-c.wav
+import /tmp/tape-own-a.wav
+waitLoaded
+import /tmp/tape-own-b.wav
+waitLoaded
+import /tmp/tape-own-c.wav
+waitLoaded
+menu Consolidate
+wait 1.5
+ownaudio
+closewindow
+alert
+alertkey escape
+removefile /tmp/tape-own-a.wav /tmp/tape-own-b.wav /tmp/tape-own-c.wav
+ownaudio
+closewindow
+alert
+alertkey escape
+
+new
+testrecording /tmp/tape-m6-a.wav
+droporigins
+ownaudio
+untitled
+stampown
+closewindow
+alert
+alertkey cmd-delete
+package
+trashed
+quit

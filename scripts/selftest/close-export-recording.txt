@@ -1,0 +1,22 @@
+# One recording (a take): closing asks "Export the audio before closing?" with the recording text.
+# Command S opens the save panel for the project (Untitled.tape); cancelled, the project stays.
+# Return opens the export in the record strip's format, named after the take; exported, the window closes, and the
+# package is in the Trash with the take intact (same checksum).
+wait 1
+testrecording /tmp/tape-m6-a.wav
+untitled
+stampown
+closewindow
+alert
+alertkey cmd-s
+savepanel cancel
+closewindow
+alertkey return
+export state
+exportto /tmp/tape-close/take.wav
+sheet return
+waitExport
+package
+trashed
+fileinfo /tmp/tape-close/take.wav
+quit

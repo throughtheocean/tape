@@ -22,13 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             benchmark?.start()
             return
         }
-        // Documents open at the last quit or crash.
-        for path in AppSettings.shared.openDocuments where !isScripted {
-            let url = URL(fileURLWithPath: path)
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("project.json").path) {
-                open(packageAt: url)
-            }
-        }
+        if !isScripted { openAtLaunch(saved: AppSettings.shared.openDocuments) }
         if !pendingOpen.isEmpty {
             openURLs(pendingOpen)
             pendingOpen = []
@@ -51,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A running take is finished before anything is asked, so the question counts it; a cancelled quit
+        // does not start it again.
+        if RecordController.shared.isRecording { RecordController.shared.stopRecording() }
         guard !isScripted else { return .terminateNow }
         let pending = controllers.filter(\.needsQuitQuestion)
         guard !pending.isEmpty else { return .terminateNow }
@@ -68,11 +65,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         RecordController.shared.shutdown()
-        rememberOpenDocuments()
+        let keep = closeForQuit()
+        if !isScripted { AppSettings.shared.openDocuments = keep }
+    }
+
+    /// What a quit does with the open documents: everything is written, an empty untitled one is removed, and every
+    /// other one, untitled included, stays where it is. Returns the packages to open again at the next start.
+    func closeForQuit() -> [String] {
         for c in controllers {
             c.editor.playback.shutdown()
             c.tapeDocument.flushSaves()
         }
+        let empty = controllers.filter { $0.tapeDocument.isUntitled && $0.tapeDocument.isEmpty }
+        for c in empty { c.tapeDocument.deletePackage() }
+        for c in controllers { c.tapeDocument.releaseLock() }
+        return controllers.filter { c in !empty.contains { $0 === c } }.map(\.tapeDocument.package.url.path)
+    }
+
+    /// Untitled packages that could not be opened at the last launch, by name (self-test).
+    private(set) var launchFailures: [String] = []
+
+    /// At launch. The Untitled folder is the truth for unsaved projects: every package in it that holds something
+    /// opens, listed or not, and an empty one is removed. One another Tape holds is left alone, opened or empty.
+    /// Saved projects come from `saved`, the list of the last quit. Packages that fail to open stay where they are
+    /// and are named in one alert.
+    func openAtLaunch(saved: [String]) {
+        let fm = FileManager.default
+        let folder = TapeDocument.untitledDirectory
+        let untitled = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == TapePackage.fileExtension }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var failed: [String] = []
+        for url in untitled where !isOpen(url) {
+            var lock: PackageLock?
+            switch PackageLock.acquire(url) {
+            case .heldElsewhere: continue
+            case let .acquired(l): lock = l
+            case .unsupported: break
+            }
+            do {
+                let document = try TapeDocument(package: TapePackage(url: url))
+                document.lock = lock
+                if document.isEmpty {
+                    document.deletePackage()
+                    document.releaseLock()
+                } else {
+                    show(document)
+                }
+            } catch {
+                lock?.release()
+                failed.append(url.lastPathComponent)
+            }
+        }
+        let folderPath = folder.standardizedFileURL.path
+        for path in saved {
+            let url = URL(fileURLWithPath: path)
+            guard url.deletingLastPathComponent().standardizedFileURL.path != folderPath,
+                  fm.fileExists(atPath: url.appendingPathComponent("project.json").path) else { continue }
+            open(packageAt: url, atLaunch: true)
+        }
+        launchFailures = failed
+        guard !failed.isEmpty, !isScripted else { return }
+        let alert = NSAlert()
+        alert.messageText = failed.count == 1 ? "An unsaved project could not be opened"
+                                              : "\(failed.count) unsaved projects could not be opened"
+        alert.informativeText = failed.joined(separator: "\n")
+            + "\n\n\(failed.count == 1 ? "It stays" : "They stay") in Tape\u{2019}s Untitled folder."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Show in Finder")
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting(failed.map { folder.appendingPathComponent($0) })
+        }
+    }
+
+    private func isOpen(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        return controllers.contains { $0.tapeDocument.package.url.standardizedFileURL.path == path }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -101,20 +169,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.editor.playback.shutdown()
         controller.tapeDocument.flushSaves()
         controller.tapeDocument.deletePackage()
+        controller.tapeDocument.releaseLock()
         controller.window?.orderOut(nil)
         rememberOpenDocuments()
     }
 
     #if DEBUG
+    /// Self-test: a quit and the next start in one run. The windows go as at a quit (no question, nothing asked about,
+    /// nothing written to the settings), then what a start would open is opened. Returns the paths kept.
+    func restartForSelfTest(withList: Bool = true) -> [String] {
+        let keep = closeForQuit()
+        for c in controllers { c.window?.orderOut(nil) }
+        controllers.removeAll()
+        openAtLaunch(saved: withList ? keep : [])
+        if controllers.isEmpty { newDocument(nil) }
+        return keep
+    }
+
     /// Self-test: saves, closes the window without discarding the package, and opens the package again.
     func reopen(_ controller: MainWindowController) throws -> MainWindowController {
         let url = controller.tapeDocument.package.url
         controller.editor.playback.shutdown()
         controller.tapeDocument.saveNow()
         controller.tapeDocument.flushSaves()
+        controller.tapeDocument.releaseLock()
         controllers.removeAll { $0 === controller }
         controller.window?.orderOut(nil)
-        return show(try TapeDocument(package: TapePackage(url: url)))
+        let document = try TapeDocument(package: TapePackage(url: url))
+        if case let .acquired(lock) = PackageLock.acquire(url) { document.lock = lock }
+        return show(document)
     }
     #endif
 
@@ -169,16 +252,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func open(packageAt url: URL) {
+    /// Opens a package, or brings its window to the front. One another Tape holds is not opened: by hand that is
+    /// said, at launch it is passed over.
+    func open(packageAt url: URL, atLaunch: Bool = false) {
         let path = url.standardizedFileURL.path
         if let existing = controllers.first(where: { $0.tapeDocument.package.url.standardizedFileURL.path == path }) {
             existing.showWindow(nil)
             return
         }
+        var lock: PackageLock?
+        switch PackageLock.acquire(url) {
+        case .heldElsewhere:
+            if !atLaunch { showOpenElsewhere(url) }
+            return
+        case let .acquired(l): lock = l
+        case .unsupported: break
+        }
         do {
-            show(try TapeDocument(package: TapePackage(url: url)))
+            let document = try TapeDocument(package: TapePackage(url: url))
+            document.lock = lock
+            show(document)
         } catch {
+            lock?.release()
             NSAlert(error: error).runModal()
+        }
+    }
+
+    /// The last "open in another Tape" message, for the self-test.
+    private(set) var lastOpenElsewhere: String?
+
+    private func showOpenElsewhere(_ url: URL) {
+        let name = url.deletingPathExtension().lastPathComponent
+        let alert = NSAlert()
+        alert.messageText = "\u{201C}\(name)\u{201D} is open in another Tape."
+        alert.informativeText = "A project can be open in only one Tape at a time. Close it there first."
+        alert.addButton(withTitle: "OK")
+        lastOpenElsewhere = alert.messageText
+        let front = controllers.first { $0.window === NSApp.mainWindow } ?? controllers.last
+        if let front, let window = front.window, window.attachedSheet == nil {
+            front.openAlert = alert
+            alert.beginSheetModal(for: window) { _ in MainActor.assumeIsolated { front.openAlert = nil } }
+        } else {
+            alert.runModal()
         }
     }
 }

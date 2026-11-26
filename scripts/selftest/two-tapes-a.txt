@@ -1,0 +1,10 @@
+# First Tape of scripts/selftest-two-tapes.sh: a project with a take, and a new empty one, both open and locked.
+# It stays running until the wrapper kills it.
+wait 1
+testrecording /tmp/tape-m6-a.wav
+untitled
+marker /tmp/tape-two/a-take
+new
+untitled
+marker /tmp/tape-two/a-empty
+waitfile /tmp/tape-two/never 120

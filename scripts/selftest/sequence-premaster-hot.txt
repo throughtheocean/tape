@@ -1,0 +1,14 @@
+# Master and pre-master: the alignment under heavy limiting and long fades.
+# Media: python3 scripts/selftest/make-premaster-hot.py (masters at -9, -7, -6 and -5 LUFS, a 30 s fade out, a 40 s track).
+# Done when Add Pre-masters… pairs all six by itself, every score is clear (above 0.70 here), every offset is within
+# 1 ms of truth.json, and the difference check calls every row clean.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-hot/masters/Hot 9 01 Master.wav" "/tmp/tape-hot/masters/Hot 7 02 Master.wav" "/tmp/tape-hot/masters/Hot 6 03 Master.wav" "/tmp/tape-hot/masters/Hot 5 04 Master.wav" "/tmp/tape-hot/masters/Long Fade 05 Master.wav" "/tmp/tape-hot/masters/Short 06 Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-hot/premasters
+sequence addpre ok
+sequence aligned /tmp/tape-hot/truth.json
+snapshot /tmp/tape-hot-rows.png
+quit

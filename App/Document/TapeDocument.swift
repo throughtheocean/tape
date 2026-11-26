@@ -7,7 +7,9 @@ import TapeCore
 @MainActor
 final class TapeDocument: ObservableObject {
     private(set) var package: TapePackage
-    @Published private(set) var project: Project
+    @Published private(set) var project: Project {
+        didSet { if exportedWhole, project.timeline != oldValue.timeline { exportedWhole = false } }
+    }
     @Published private(set) var revision = 0
     @Published private(set) var loaded: [UUID: LoadedSource] = [:]
     @Published private(set) var loading: Set<UUID> = []
@@ -31,6 +33,7 @@ final class TapeDocument: ObservableObject {
         self.newer = newer
         project = file.document
         exportedProject = file.document
+        earlierSources = Set(file.document.sources)
         view = file.view
         loadMissingSources()
     }
@@ -38,6 +41,12 @@ final class TapeDocument: ObservableObject {
     // MARK: Untitled documents
 
     static var untitledDirectory: URL {
+        #if DEBUG
+        // Self-tests never create or delete anything in the user's own folder.
+        if UserDefaults.standard.string(forKey: "TapeSelfTest") != nil {
+            return URL(fileURLWithPath: "/tmp/tape-selftest/Untitled", isDirectory: true)
+        }
+        #endif
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Tape/Untitled", isDirectory: true)
     }
@@ -45,8 +54,26 @@ final class TapeDocument: ObservableObject {
     static func createUntitled() throws -> TapeDocument {
         try FileManager.default.createDirectory(at: untitledDirectory, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let url = untitledDirectory.appendingPathComponent("Untitled \(stamp).tape")
-        return try TapeDocument(package: TapePackage.create(at: url))
+        // Two new documents within the same second get their own packages.
+        var url = untitledDirectory.appendingPathComponent("Untitled \(stamp).tape")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = untitledDirectory.appendingPathComponent("Untitled \(stamp) \(n).tape")
+            n += 1
+        }
+        let package = try TapePackage.create(at: url)
+        let document = try TapeDocument(package: package)
+        if case let .acquired(lock) = PackageLock.acquire(package.url) { document.lock = lock }
+        return document
+    }
+
+    /// Held while this Tape has the package open; nil where the volume takes no locks.
+    var lock: PackageLock?
+
+    /// A clean close: the lock file goes with the lock.
+    func releaseLock() {
+        lock?.release()
+        lock = nil
     }
 
     var isUntitled: Bool {
@@ -55,17 +82,91 @@ final class TapeDocument: ObservableObject {
 
     var displayName: String { isUntitled ? "Untitled" : package.name }
 
-    /// The timeline changed since it was opened or exported. The sequence has its own export and does not count.
-    var hasUnexportedChanges: Bool {
-        var now = project, then = exportedProject
-        now.sequence = nil
-        then.sequence = nil
-        return now != then
+    /// The timeline changed since it was opened or its mix last exported. The sequence has its own export and does
+    /// not count.
+    var hasUnexportedChanges: Bool { project.timeline != exportedProject.timeline }
+
+    /// A Mix export of the whole timeline finished in this run, the timeline has not changed since, and the file
+    /// is not a reduced copy of audio that exists only here. Not kept: after a restart Tape asks again.
+    private(set) var exportedWhole = false
+
+    /// A Mix export of the whole timeline finished with `settings`.
+    func markExported(_ settings: ExportSettings) {
+        exportedProject = project
+        exportedWhole = !isReducedCopy(settings)
     }
 
-    func markExported() { exportedProject = project }
+    /// For audio that exists only in this package, AAC, 16 bit, a lower rate than its sources or fewer channels
+    /// than they have keep less than the package holds.
+    private func isReducedCopy(_ s: ExportSettings) -> Bool {
+        guard ownAudio.count > 0 else { return false }
+        let rate = project.sources.map(\.sampleRate).max() ?? 0
+        let sourceChannels = project.sources.map(\.channelCount).max() ?? 0
+        let channels = s.layout.fileChannels(session: project.mixChannelCount)
+        return s.container == .aac || s.sampleFormat == .int16 || s.sampleRate < rate
+            || (channels.count == 1 && channels[0] < sourceChannels)
+    }
 
-    var isEmpty: Bool { project.regions.isEmpty && project.sources.isEmpty && (project.sequence?.items.isEmpty ?? true) }
+    // MARK: One track
+
+    /// An audio file holds everything that can be heard: no sequence, at least one region, all regions on one
+    /// track. Empty tracks are silent; track and master settings are in the mix. Compare only shows tracks.
+    var playsAsOneFile: Bool {
+        guard project.sequence?.items.isEmpty ?? true, let first = project.regions.first else { return false }
+        return project.regions.allSatisfy { $0.trackId == first.trackId }
+    }
+
+    /// One file from disk as imported: one region over the whole file from the start, no gain, fades or
+    /// processing, the track and master as they come, nothing in `sources/`. Undone edits count as none.
+    var isUntouchedFile: Bool {
+        let p = project
+        guard p.sources.count == 1, p.regions.count == 1, p.sequence?.items.isEmpty ?? true, ownAudioFiles.isEmpty,
+              let rate = p.sessionRate, case .external = p.sources[0].location, let track = p.track(p.regions[0].trackId)
+        else { return false }
+        let r = p.regions[0], s = p.sources[0]
+        return r.sourceId == s.id && r.position == 0 && r.sourceIn == 0 && r.sourceOut == s.sessionFrameCount(sessionRate: rate)
+            && r.gainDB == 0 && r.fadeIn.length == 0 && r.fadeOut.length == 0
+            && track.gainDB == 0 && track.pan == 0 && !track.mute && p.master.gainDB == 0
+    }
+
+    /// Closing loses nothing: an untouched file from disk, or a timeline exported whole and unchanged since.
+    var nothingToLose: Bool { playsAsOneFile && (isUntouchedFile || exportedWhole) }
+
+    /// The audio files in the package's own `sources/` (recordings, processed and consolidated audio): what deleting
+    /// the package deletes. Files referenced from elsewhere on disk are never in it.
+    var ownAudioFiles: [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: package.sourcesURL.path)) ?? []
+        return files.filter { !$0.hasPrefix(".") }.sorted().map { package.sourcesURL.appendingPathComponent($0) }
+    }
+
+    /// What the package's own audio is, for the question on closing an untitled document.
+    var ownAudio: OwnAudio {
+        let files = ownAudioFiles.map(\.lastPathComponent)
+        guard !files.isEmpty else { return OwnAudio() }
+        return OwnAudio(files: files, sources: project.sources, earlier: Array(earlierSources),
+                        played: Set(project.regions.map(\.sourceId))) { path, bookmark in
+            if let facts = SourceRef.FileFacts(url: URL(fileURLWithPath: path)) { return facts }
+            guard let bookmark, let url = TapePackage.resolveBookmark(bookmark) else { return nil }
+            return SourceRef.FileFacts(url: url)
+        }
+    }
+
+    /// Sources the project had since it was opened; undo and redo can take them out while their files stay.
+    private var earlierSources = Set<SourceRef>()
+
+    #if DEBUG
+    /// The project as a build without `origin` writes it back and opens it again.
+    func dropOriginsForSelfTest() {
+        for i in project.sources.indices { project.sources[i].origin = nil }
+        earlierSources = Set(project.sources)
+        changed()
+    }
+    #endif
+
+    /// Nothing in the project and no audio file in `sources/` (an undone take leaves its file there).
+    var isEmpty: Bool { isProjectEmpty && ownAudioFiles.isEmpty }
+
+    private var isProjectEmpty: Bool { project.regions.isEmpty && project.sources.isEmpty && (project.sequence?.items.isEmpty ?? true) }
 
     /// Moves the package to a user chosen location.
     func move(to url: URL) throws {
@@ -74,12 +175,35 @@ final class TapeDocument: ObservableObject {
         if fm.fileExists(atPath: url.path) { try fm.trashItem(at: url, resultingItemURL: nil) }
         try fm.moveItem(at: package.url, to: url)
         package = TapePackage(url: url)
+        if let lock {
+            self.lock = lock.follow(to: url)
+        } else if case let .acquired(lock) = PackageLock.acquire(url) {
+            self.lock = lock
+        }
         objectWillChange.send()
     }
 
     func deletePackage() {
         try? FileManager.default.removeItem(at: package.url)
     }
+
+    /// Writes what is pending, then moves the package to the Trash; nothing is saved to its old place afterwards.
+    /// Throws, and leaves everything as it was, when the move fails.
+    func moveToTrash() throws {
+        flushSaves()
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: package.url, resultingItemURL: &trashed)
+        isTrashed = true
+        #if DEBUG
+        Self.lastTrashed = trashed as URL?
+        #endif
+    }
+
+    private(set) var isTrashed = false
+    #if DEBUG
+    /// Where the last package went in the Trash, for the self-test.
+    static var lastTrashed: URL?
+    #endif
 
     // MARK: Undoable changes
 
@@ -125,6 +249,7 @@ final class TapeDocument: ObservableObject {
     private func replaceProject(_ next: Project, actionName: String) {
         let previous = project
         project = next
+        earlierSources.formUnion(next.sources)
         undoManager.registerUndo(withTarget: self) { doc in
             MainActor.assumeIsolated { doc.replaceProject(previous, actionName: actionName) }
         }
@@ -145,7 +270,7 @@ final class TapeDocument: ObservableObject {
     }
 
     func saveNow() {
-        guard newer == nil else { return }
+        guard newer == nil, !isTrashed else { return }
         let file = ProjectFile(document: project, view: view)
         let package = package
         Self.ioQueue.async { [weak self] in
@@ -293,7 +418,8 @@ final class TapeDocument: ObservableObject {
     @discardableResult
     func addRecording(fileName: String, result: RecordEngine.Recording, at position: Int64, track: UUID) -> Int64 {
         let ref = SourceRef(name: fileName, location: .package(fileName: fileName), sampleRate: result.sampleRate,
-                            channelCount: result.channelCount, frameCount: result.frames, preRollFrames: result.preRollFrames)
+                            channelCount: result.channelCount, frameCount: result.frames, preRollFrames: result.preRollFrames,
+                            origin: .recorded)
         var livePoint = position
         apply("Record") { p in
             if p.sessionRate == nil {
@@ -314,7 +440,8 @@ final class TapeDocument: ObservableObject {
     /// region's start (trim the start out to reveal it), and it covers what lies under it on `track`. One undo step.
     func addOverdub(fileName: String, result: RecordEngine.Recording, liveAt: Int64, track: UUID) {
         let ref = SourceRef(name: fileName, location: .package(fileName: fileName), sampleRate: result.sampleRate,
-                            channelCount: result.channelCount, frameCount: result.frames, preRollFrames: result.preRollFrames)
+                            channelCount: result.channelCount, frameCount: result.frames, preRollFrames: result.preRollFrames,
+                            origin: .recorded)
         apply("Record") { p in
             if p.sessionRate == nil {
                 p.sessionRate = result.sampleRate
@@ -413,28 +540,36 @@ final class TapeDocument: ObservableObject {
         let package = package
         let targets = externals.map { ref in (ref, newSourceFile(base: (ref.name as NSString).deletingPathExtension)) }
         Task {
-            let failure: Error? = await Task.detached(priority: .userInitiated) {
+            // Size and date of each original as it was copied, so a later change to it is noticed.
+            let outcome: Result<[UUID: SourceRef.FileFacts], Error> = await Task.detached(priority: .userInitiated) {
                 do {
                     try package.ensureDirectories()
+                    var facts: [UUID: SourceRef.FileFacts] = [:]
                     for (ref, file) in targets {
-                        try Self.copyAsCAF(from: package.resolve(ref), to: file.url)
+                        let original = package.resolve(ref)
+                        facts[ref.id] = SourceRef.FileFacts(url: original)
+                        try Self.copyAsCAF(from: original, to: file.url)
                     }
-                    return nil
+                    return .success(facts)
                 } catch {
                     for (_, file) in targets { try? FileManager.default.removeItem(at: file.url) }
-                    return error
+                    return .failure(error)
                 }
             }.value
-            if failure == nil {
+            if case let .success(facts) = outcome {
                 apply("Consolidate") { p in
                     for (ref, file) in targets {
                         if let i = p.sources.firstIndex(where: { $0.id == ref.id }) {
+                            if case let .external(path, bookmark) = ref.location {
+                                p.sources[i].origin = .consolidated(path: path, bookmark: bookmark, size: facts[ref.id]?.size,
+                                                                    modified: facts[ref.id]?.modified)
+                            }
                             p.sources[i].location = .package(fileName: file.name)
                         }
                     }
                 }
             }
-            completion(failure)
+            if case let .failure(error) = outcome { completion(error) } else { completion(nil) }
         }
     }
 
@@ -593,12 +728,18 @@ final class TapeDocument: ObservableObject {
         case notAligned
         /// Set by hand, and a file changed or was replaced since: the offset still plays, but wants a look.
         case check(offset: Double)
+        /// The automatic match found two places fitting almost equally: `offset`, the better one, plays until
+        /// confirmed or aligned by hand; `other` is the second.
+        case closeCall(offset: Double, other: Double)
         case aligned(offset: Double, byHand: Bool)
     }
 
     func premasterStatus(_ e: SequenceEntry) -> PremasterStatus {
         guard let p = e.premaster else { return .none }
         if isPremasterMissing(e) { return .missing }
+        if p.isCloseCall, let c = p.closeCall, let offset = p.offset, take(e, .premaster) != nil {
+            return .closeCall(offset: offset, other: c.other)
+        }
         if needsCheck(e), let offset = p.offset { return .check(offset: offset) }
         if take(e, .premaster) != nil, let offset = p.offset { return .aligned(offset: offset, byHand: p.setByHand) }
         if aligningEntry == e.id || needsAlignment(e) { return .aligning }
@@ -677,10 +818,12 @@ final class TapeDocument: ObservableObject {
         checkSequenceFiles()
     }
 
-    /// An offset set by hand whose files changed (on disk or replaced) since it was set or confirmed.
+    /// An offset that waits for Confirm: set by hand, with files changed (on disk or replaced) since it was set or
+    /// confirmed; or the better place of a close call, for the files as they are.
     func needsCheck(_ e: SequenceEntry) -> Bool {
-        guard let p = e.premaster, p.setByHand, p.offset != nil, let versions = alignmentVersions(e) else { return false }
-        return p.alignedVersions != versions
+        guard let p = e.premaster, p.offset != nil, let versions = alignmentVersions(e) else { return false }
+        if p.setByHand { return p.alignedVersions != versions }
+        return p.isCloseCall && p.alignedVersions == versions
     }
 
     /// "Check alignment" answered: the offset is right for the files as they are now. One undo step.
@@ -688,7 +831,10 @@ final class TapeDocument: ObservableObject {
         editSequence("Confirm Alignment") { s in
             for id in ids {
                 guard let e = s.entry(id), let versions = alignmentVersions(e) else { continue }
-                s.updateEntry(id) { $0.premaster?.alignedVersions = versions }
+                s.updateEntry(id) {
+                    $0.premaster?.alignedVersions = versions
+                    $0.premaster?.closeCall?.confirmed = true
+                }
             }
         }
     }
@@ -702,6 +848,7 @@ final class TapeDocument: ObservableObject {
                 $0.premaster?.offset = offset
                 $0.premaster?.setByHand = true
                 $0.premaster?.alignedVersions = versions
+                $0.premaster?.closeCall = nil
             }
         }
     }
@@ -711,12 +858,7 @@ final class TapeDocument: ObservableObject {
         guard let e = sequence.entry(id) else { return }
         let versions = alignmentVersions(e)
         editSequence("Find Pre-master Offset") { s in
-            s.updateEntry(id) {
-                $0.premaster?.offset = match.offset
-                $0.premaster?.confidence = match.confidence
-                $0.premaster?.setByHand = false
-                $0.premaster?.alignedVersions = versions
-            }
+            s.updateEntry(id) { $0.premaster?.take(match, versions: versions) }
         }
     }
 
@@ -729,9 +871,17 @@ final class TapeDocument: ObservableObject {
         }.value
     }
 
+    /// A file chosen for a row in Add Pre-masters…, with what the sheet found for it.
+    struct PremasterPair {
+        var id: UUID
+        var file: SequenceFile
+        var match: PremasterAlignment.Match?
+        var difference: PremasterAlignment.Difference?
+    }
+
     /// Add Pre-masters, confirmed: each row gets its file with the match found for it. A row whose offset was set by
     /// hand keeps it with the new file, marked for checking. One undo step.
-    func addPremasters(_ pairs: [(id: UUID, file: SequenceFile, match: PremasterAlignment.Match?)]) {
+    func addPremasters(_ pairs: [PremasterPair]) {
         guard !pairs.isEmpty else { return }
         editSequence(pairs.count == 1 ? "Add Pre-master" : "Add Pre-masters") { s in
             for pair in pairs {
@@ -744,9 +894,10 @@ final class TapeDocument: ObservableObject {
                     } else {
                         var p = PremasterSource(file: pair.file)
                         if let m = pair.match {
-                            p.offset = m.offset
-                            p.confidence = m.confidence
-                            p.alignedVersions = versions
+                            p.take(m, versions: versions)
+                            if m.isClear || m.isCloseCall {
+                                p.difference = pair.difference?.stored(versions: versions, offset: m.offset, previous: nil)
+                            }
                         }
                         e.premaster = p
                     }
@@ -779,30 +930,52 @@ final class TapeDocument: ObservableObject {
         return p.alignedVersions != versions && !alignFailures.contains(versions)
     }
 
-    /// Finds the offset of every row that needs it, one at a time in the background. A file changed or replaced since
-    /// is matched again; an offset set by hand is kept.
+    /// Finds the offset of every row that needs it, one at a time in the background, then checks every aligned pair
+    /// for where it differs. A file changed or replaced since is matched and checked again; an offset set by hand is
+    /// kept, and checked again when it changes.
     func alignPremasters() {
-        guard aligningEntry == nil, let e = sequence.entries.first(where: needsAlignment), let versions = alignmentVersions(e),
-              let pre = currentPremaster(e) else { return }
-        let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
-        aligningEntry = e.id
-        revision += 1
-        Task.detached(priority: .utility) { [weak self] in
-            let result = Result { try PremasterAlignment.find(master: masterURL, premaster: preURL) }
-            await self?.finishAlignment(e.id, versions: versions, result)
+        guard aligningEntry == nil, checkingEntry == nil else { return }
+        if let e = sequence.entries.first(where: needsAlignment), let versions = alignmentVersions(e), let pre = currentPremaster(e) {
+            let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
+            aligningEntry = e.id
+            revision += 1
+            Task.detached(priority: .utility) { [weak self] in
+                let result = Result { () -> (PremasterAlignment.Match, PremasterAlignment.Difference?) in
+                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(preURL)
+                    let match = try PremasterAlignment.match(m, p)
+                    let plays = match.isClear || match.isCloseCall
+                    return (match, plays ? PremasterAlignment.difference(m, p, offset: match.offset) : nil)
+                }
+                await self?.finishAlignment(e.id, versions: versions, result)
+            }
+        } else if let e = sequence.entries.first(where: needsDifferenceCheck), let versions = alignmentVersions(e),
+                  let offset = e.premaster?.offset, let pre = currentPremaster(e) {
+            let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
+            checkingEntry = e.id
+            revision += 1
+            Task.detached(priority: .utility) { [weak self] in
+                let result = Result { () -> PremasterAlignment.Difference in
+                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(preURL)
+                    return PremasterAlignment.difference(m, p, offset: offset)
+                }
+                await self?.finishCheck(e.id, versions: versions, offset: offset, result)
+            }
         }
     }
 
-    private func finishAlignment(_ id: UUID, versions: [UUID], _ result: Result<PremasterAlignment.Match, Error>) {
+    private func finishAlignment(_ id: UUID, versions: [UUID],
+                                 _ result: Result<(PremasterAlignment.Match, PremasterAlignment.Difference?), Error>) {
         aligningEntry = nil
         switch result {
-        case let .success(match):
+        case let .success((match, difference)):
             if let e = sequence.entry(id), alignmentVersions(e) == versions, e.premaster?.setByHand == false {
                 updateSequenceSilently { s in
                     s.updateEntry(id) {
-                        $0.premaster?.offset = match.offset
-                        $0.premaster?.confidence = match.confidence
-                        $0.premaster?.alignedVersions = versions
+                        let previous = $0.premaster?.difference
+                        $0.premaster?.take(match, versions: versions)
+                        if let difference {
+                            $0.premaster?.difference = difference.stored(versions: versions, offset: match.offset, previous: previous)
+                        }
                     }
                 }
             }
@@ -812,6 +985,62 @@ final class TapeDocument: ObservableObject {
         }
         revision += 1
         alignPremasters()
+    }
+
+    // MARK: Where master and pre-master differ
+
+    /// The row whose pair is being checked for differences now.
+    @Published private(set) var checkingEntry: UUID?
+    private var checkFailures: Set<String> = []
+
+    private func checkKey(_ versions: [UUID], _ offset: Double) -> String { "\(versions) \(offset)" }
+
+    /// Whether the row's pre-master plays and its difference check is not for these files at this offset yet.
+    func needsDifferenceCheck(_ e: SequenceEntry) -> Bool {
+        guard let p = e.premaster, let offset = p.offset, take(e, .premaster) != nil, let versions = alignmentVersions(e) else { return false }
+        if let d = p.difference, d.holds(versions: versions, offset: offset) { return false }
+        return !checkFailures.contains(checkKey(versions, offset))
+    }
+
+    enum DifferenceState: Equatable {
+        case checking
+        /// The check could not read a file; the row then has no answer and the export waits.
+        case failed
+        case clean
+        case differs(PremasterDifference)
+    }
+
+    /// The difference check of a row whose pre-master plays; nil for any other row.
+    func premasterDifference(_ e: SequenceEntry) -> DifferenceState? {
+        guard let p = e.premaster, let offset = p.offset, take(e, .premaster) != nil, let versions = alignmentVersions(e) else { return nil }
+        if let d = p.difference, d.holds(versions: versions, offset: offset) { return d.differs ? .differs(d) : .clean }
+        return checkFailures.contains(checkKey(versions, offset)) ? .failed : .checking
+    }
+
+    private func finishCheck(_ id: UUID, versions: [UUID], offset: Double, _ result: Result<PremasterAlignment.Difference, Error>) {
+        checkingEntry = nil
+        switch result {
+        case let .success(difference):
+            if let e = sequence.entry(id), alignmentVersions(e) == versions, e.premaster?.offset == offset {
+                updateSequenceSilently { s in
+                    s.updateEntry(id) {
+                        let previous = $0.premaster?.difference
+                        $0.premaster?.difference = difference.stored(versions: versions, offset: offset, previous: previous)
+                    }
+                }
+            }
+        case let .failure(error):
+            NSLog("Tape: difference check failed: \(error)")
+            checkFailures.insert(checkKey(versions, offset))
+        }
+        revision += 1
+        alignPremasters()
+    }
+
+    /// "Differs from the master" answered for one row: heard and meant. Holds until either file changes. One undo step.
+    func confirmDifference(_ id: UUID) {
+        guard let e = sequence.entry(id), case .differs(let d)? = premasterDifference(e), !d.confirmed else { return }
+        editSequence("Confirm Difference") { s in s.updateEntry(id) { $0.premaster?.difference?.confirmed = true } }
     }
 
     // MARK: Sequence measurements

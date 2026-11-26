@@ -1,0 +1,23 @@
+# Closing an untitled document whose own sources/ holds only processed audio made from a file on disk (Remove DC).
+# Done when the question says "Your audio files stay where they are. The processing you applied in this document is
+# discarded with it." with Save…, Cancel and Don't Save (Return, Escape, Command D), Command Delete does nothing,
+# Command D closes it and removes the package, and the file on disk is untouched.
+wait 1
+new
+stamp /tmp/tape-m6-b.wav
+import /tmp/tape-m6-b.wav
+waitLoaded
+mouse click f100000 wave
+menu Remove DC Offset...
+wait 0.5
+sheet return
+waitApply
+ownaudio
+untitled
+closewindow
+alert
+alertkey cmd-delete
+alertkey cmd-d
+package
+stamp /tmp/tape-m6-b.wav
+quit

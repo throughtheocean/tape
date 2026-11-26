@@ -1,0 +1,33 @@
+# Export Audio… from the close question onto the original itself (a 119.6 s file, trimmed to 60 s). The export reads
+# the original while it writes a hidden file next to it and swaps it in at the end. A separate process
+# (watch-file.py) looks at the original's path about every half millisecond for the whole time: done when it only
+# ever sees the complete old file and then the complete new one (two states, both headers matching their size, never
+# missing), and the result has the 60 s and opens.
+wait 1
+sequence testfile copy "/tmp/tape-loop/masters/Loop 01 Master.wav" /tmp/tape-close/replace.wav
+stamp /tmp/tape-close/replace.wav
+import /tmp/tape-close/replace.wav
+waitLoaded
+fit
+set snap off
+mouse move f5740300 wave
+mouse down f5740300 wave
+mouse drag f4000000 wave
+mouse drag f2880000 wave
+mouse up f2880000 wave
+closestate
+untitled
+closewindow
+alert
+alertkey return
+export state
+spawn python3 scripts/selftest/watch-file.py /tmp/tape-close/replace.wav /tmp/tape-close/watch.txt 6
+wait 1
+exportto /tmp/tape-close/replace.wav
+sheet return
+waitExport
+spawned 10
+package
+fileinfo /tmp/tape-close/replace.wav
+stamp /tmp/tape-close/replace.wav
+quit

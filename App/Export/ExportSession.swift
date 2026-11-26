@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import HardwarePresets
 import TapeCore
@@ -40,16 +41,28 @@ final class ExportSession: ObservableObject {
 
     private let cancelFlag = AtomicInt64(0)
 
-    init(editor: EditorController, scope: ExportScopeKind? = nil, onlyRegion: UUID? = nil) {
+    /// Export Audio… from the close question: the mix in a format, name and folder of its own. What is chosen
+    /// there does not become the default of the next export.
+    struct Start {
+        var settings: ExportSettings
+        var fileName: String
+        var directory: URL?
+    }
+    let start: Start?
+
+    init(editor: EditorController, scope: ExportScopeKind? = nil, onlyRegion: UUID? = nil, start: Start? = nil) {
         self.editor = editor
         self.onlyRegion = onlyRegion
+        self.start = start
         let s = AppSettings.shared
-        settings = s.exportSettings
+        settings = start?.settings ?? s.exportSettings
         pattern = s.exportPattern
         stemPattern = s.stemPattern
         startIndex = editor.exportStartIndex
         self.scope = .mix
-        if let onlyRegion {
+        if start != nil {
+            return
+        } else if let onlyRegion {
             self.scope = .selection
             editor.selection = [onlyRegion]
         } else if let scope, availableScopes.contains(scope) {
@@ -93,8 +106,33 @@ final class ExportSession: ObservableObject {
         }
     }
 
+    /// The export wrote the whole timeline as one mix.
+    var exportsWholeTimeline: Bool { scope == .mix && onlyRegion == nil }
+
+    /// The format of `url`, for an export that replaces or sits next to it; `fallback` where Tape cannot write it.
+    static func settings(of url: URL, fallback: ExportSettings) -> ExportSettings {
+        guard let file = try? AVAudioFile(forReading: url) else { return fallback }
+        let s = file.fileFormat.settings
+        let formatID = (s[AVFormatIDKey] as? NSNumber)?.uint32Value ?? 0
+        let bits = (s[AVLinearPCMBitDepthKey] as? NSNumber)?.intValue ?? (s[AVEncoderBitDepthHintKey] as? NSNumber)?.intValue ?? 24
+        let isFloat = (s[AVLinearPCMIsFloatKey] as? NSNumber)?.boolValue ?? false
+        let container: AudioContainer
+        switch url.pathExtension.lowercased() {
+        case "wav", "wave", "bwf": container = .wav
+        case "aif", "aiff", "aifc": container = .aiff
+        case "caf": container = .caf
+        case "flac": container = .flac
+        case "m4a", "mp4": container = formatID == kAudioFormatAppleLossless ? .alac : .aac
+        default: return fallback
+        }
+        let format: SampleFormat = isFloat ? .float32 : bits <= 16 ? .int16 : .int24
+        return ExportSettings(container: container, sampleFormat: format, sampleRate: file.fileFormat.sampleRate, layout: .session,
+                              bitRate: fallback.bitRate, dither: fallback.dither)
+    }
+
     /// Name for single-file scopes: the region for Export Region, the preset's pattern, or the document.
     var defaultFileName: String {
+        if let start { return start.fileName }
         if let p = preset?.limits.namePattern {
             return Exporter.fileName(pattern: p, name: documentName, index: 1, region: "", date: Date())
         }
@@ -178,6 +216,7 @@ final class ExportSession: ObservableObject {
         } else {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = defaultFileName + "." + settings.fileExtension
+            if let directory = start?.directory { panel.directoryURL = directory }
             panel.allowedContentTypes = []
             panel.prompt = "Export"
             panel.beginSheetModal(for: window) { response in
@@ -192,10 +231,12 @@ final class ExportSession: ObservableObject {
 
     private func run(directory: URL, fileName: String, completion: @escaping @MainActor (Bool) -> Void) {
         let s = AppSettings.shared
-        s.exportSettings = settings
-        s.exportPattern = isPatternLocked ? s.exportPattern : pattern
-        s.stemPattern = isPatternLocked ? s.stemPattern : stemPattern
-        s.exportPresetID = preset?.id
+        if start == nil {
+            s.exportSettings = settings
+            s.exportPattern = isPatternLocked ? s.exportPattern : pattern
+            s.stemPattern = isPatternLocked ? s.stemPattern : stemPattern
+            s.exportPresetID = preset?.id
+        }
         let jobs = jobs(directory: directory, fileName: fileName)
         let settings = settings
         let rate = editor.sessionRate

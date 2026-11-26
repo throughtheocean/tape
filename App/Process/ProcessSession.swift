@@ -365,7 +365,7 @@ final class ProcessSession: ObservableObject {
             let written = try ProcessApplier.render(source: source, sampleRate: rate, process: process, range: target.sourceRange,
                                                     crossfade: target.partial, to: file.url, isCancelled: { cancelled.load() != 0 })
             let ref = SourceRef(name: file.name, location: .package(fileName: file.name), sampleRate: written.sampleRate,
-                                channelCount: source.channelCount, frameCount: written.frames)
+                                channelCount: source.channelCount, frameCount: written.frames, origin: .processed(from: r.sourceId))
             let loaded = try SourceLoader.load(ref, in: package, sessionRate: rate, isCancelled: { cancelled.load() != 0 })
             results.append(ApplyResult(regionID: r.id, loaded: loaded, keep: nil))
         }

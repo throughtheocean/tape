@@ -316,5 +316,18 @@ extension EditorController {
     }
 
     /// V: Master or Pre-master.
+    /// The playhead `differencePreRoll` seconds before the first part where the row's master and pre-master differ,
+    /// inside the row, so play and V compare them there.
+    func goToDifference(_ id: UUID) {
+        guard let e = sequence.entry(id), case let .differs(d)? = document.premasterDifference(e), let first = d.spans.first,
+              let slot = sequenceTimeline.slot(id) else { return NSSound.beep() }
+        let rate = sequenceTimeline.rate
+        let within = Int64(((first.start - Self.differencePreRoll) * rate).rounded()) - slot.sourceIn
+        locate(slot.position + min(max(within, 0), max(slot.length - 1, 0)))
+        sequenceSelection = [id]
+    }
+
+    static let differencePreRoll = 3.0
+
     func toggleSequenceVersion() { sequenceVersion = sequenceVersion == .master ? .premaster : .master }
 }

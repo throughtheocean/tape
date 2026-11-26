@@ -1,0 +1,63 @@
+# Master and pre-master: "differs from the master" on the row.
+# Media: python3 scripts/selftest/make-premaster-revisions.py and python3 scripts/selftest/make-premaster-differs.py.
+# Done when the wrong revisions and the long version are flagged on their rows (the edit "to the end"), the fades,
+# quiet parts and the hot master are not, Go To lands before the difference, an unconfirmed difference blocks the
+# export with the row named, a confirmation is per row and is gone when either file changes, and the reference
+# notes a confirmed difference.
+# Since the band-based match the long version against the edit is not clear by itself (it fits in two places, before
+# and after the cut): the sheet warns "Probably a different edit", the row says Not aligned, and it is set by hand here.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-revisions/masters/First Patch 09 Rev Sep26 Master.wav" "/tmp/tape-revisions/masters/Second Light 05 Rev Oct02 Master.wav" "/tmp/tape-revisions/masters/Long Way Home 03 Rev Oct10 Master.wav" "/tmp/tape-differs/masters/Fade After 01 Master.wav" "/tmp/tape-differs/masters/Fade Before 02 Master.wav" "/tmp/tape-differs/masters/Quiet Parts 03 Master.wav" "/tmp/tape-differs/masters/Hot 04 Master.wav"
+sequence waitloaded
+sequence mute
+
+# Add Pre-masters…: row 1 takes the older revision 08 on purpose.
+sequence addpre /tmp/tape-revisions/premasters /tmp/tape-differs/premasters
+sequence addpre choose 1 "First Patch 08 Rev Sep12 Premaster.wav"
+sequence addpre ok
+sequence aligned
+sequence align 3 open
+sequence align 3 set 800.1
+sequence align 3 ok
+sequence aligned
+snapshot /tmp/tape-differs-rows.png
+sequence tooltip 3
+
+# Go To: a few seconds before the first differing part.
+sequence goto 1
+sequence goto 3
+
+# Unconfirmed: the export is blocked, the rows named.
+sequence premaster /tmp/tape-premaster-differs tracks snapshot
+
+# Confirm is per row.
+sequence confirmdiff 2
+sequence aligned
+sequence confirmdiff 3
+
+# Either file changes: the check runs again and the confirmation is gone.
+sequence testfile copy "/tmp/tape-revisions/masters/Long Way Home 03 Rev Oct10 Master.wav" "/tmp/tape-revisions/Long Way Home 03 Rev Oct10 Master b.wav"
+sequence testfile touch "/tmp/tape-revisions/Long Way Home 03 Rev Oct10 Master b.wav"
+sequence replace 3 "/tmp/tape-revisions/Long Way Home 03 Rev Oct10 Master b.wav"
+sequence testfile touch "/tmp/tape-revisions/premasters/Second Light 04 Rev Sep20 Premaster.wav"
+sequence checkfiles
+sequence aligned
+
+# Set Pre-master (as a drop onto the row): row 1 gets the right revision; it is checked and clean.
+sequence setpre 1 "/tmp/tape-revisions/premasters/First Patch 09 Rev Sep26 Premaster.wav"
+sequence aligned
+
+# Row 3's offset was set by hand, so its changed master asks for Confirm (the alignment), then the check runs again.
+sequence confirm 3
+sequence aligned
+
+# Confirmed again, both: the export runs, the reference notes the differences.
+sequence confirmdiff 2
+sequence confirmdiff 3
+sequence premaster /tmp/tape-premaster-differs tracks
+
+# Kept through reopening.
+sequence reopen
+sequence aligned
+quit

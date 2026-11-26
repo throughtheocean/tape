@@ -202,12 +202,17 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         case confirm
         /// Align Pre-master…
         case align
+        /// The playhead a few seconds before where master and pre-master differ.
+        case goToDifference
+        /// The difference is heard and meant (this pair of files only).
+        case confirmDifference
 
         var title: String {
             switch self {
             case .locate: return "Locate…"
-            case .confirm: return "Confirm"
+            case .confirm, .confirmDifference: return "Confirm"
             case .align: return "Align…"
+            case .goToDifference: return "Go To"
             }
         }
     }
@@ -368,12 +373,22 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         case .notAligned: lines.append("Not aligned: the row plays its master")
         case let .check(offset):
             lines.append(String(format: "Offset %+.4f s, set by hand; a file changed since: check alignment", offset))
+        case let .closeCall(offset, other):
+            lines.append(String(format: "Check alignment: two positions fit almost equally, %+.4f s (plays) and %+.4f s", offset, other))
+            if let gap = p.closeCall?.gap { lines.append(String(format: "Fit %.3f better at the first", gap)) }
         case let .aligned(offset, byHand):
             lines.append(String(format: "Offset %+.4f s, %@", offset, byHand ? "set by hand" : "found"))
         }
         if let c = p.confidence {
             lines.append(String(format: "%@ score %.2f (clear from %.2f)", p.setByHand ? "Last automatic match:" : "Match",
                                 c, PremasterAlignment.clearConfidence))
+        }
+        switch doc.premasterDifference(entry) {
+        case let .differs(d)?: lines.append(d.confirmed ? "Differs \(d.place), confirmed for these files" : d.warning.prefix(1).uppercased() + d.warning.dropFirst())
+        case .clean?: lines.append("Follows the master throughout")
+        case .checking?: lines.append("Checking against the master…")
+        case .failed?: lines.append("Could not check against the master")
+        case nil: break
         }
         return lines.joined(separator: "\n")
     }
@@ -736,7 +751,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             switch status {
             case .none: return ([("Plays master: no pre-master", Theme.warning)], [])
             case .aligning: return ([("Plays master: pre-master not aligned yet", Theme.warning)], [])
-            case .notAligned, .aligned, .check: return ([("Plays master: pre-master not aligned", Theme.warning)], [.align])
+            case .notAligned, .aligned, .check, .closeCall: return ([("Plays master: pre-master not aligned", Theme.warning)], [.align])
             case .missing: parts.append(("Plays master:", Theme.warning))
             }
         }
@@ -754,11 +769,29 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         case .check:
             parts.append(("File changed, check alignment", Theme.warning))
             return (parts, [.confirm, .align])
+        case let .closeCall(offset, other):
+            parts.append(("Check alignment: two positions fit almost equally", Theme.warning))
+            parts.append((String(format: "%+.3f s (plays) or %+.3f s", offset, other), Theme.warning))
+            return (parts, [.confirm, .align])
         case let .aligned(offset, byHand):
             if case let .changed(now) = doc.premasterFileStates[entry.id] {
                 parts.append(("Pre-master changed, now \(SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1)))", Theme.warning))
             }
-            parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+            switch doc.premasterDifference(entry) {
+            case let .differs(d)? where !d.confirmed:
+                return (parts + [(d.warning, Theme.warning)], [.goToDifference, .confirmDifference])
+            case let .differs(d)?:
+                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+                parts.append(("difference \(d.place), confirmed", Theme.secondaryText))
+                return (parts, [.goToDifference])
+            case .checking?:
+                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+                parts.append(("checking against the master…", Theme.secondaryText))
+            case .failed?:
+                parts.append(("Could not check against the master", Theme.warning))
+            case .clean?, nil:
+                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+            }
         }
         return (parts, [])
     }
@@ -946,6 +979,17 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             Theme.range.setFill()
             NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
             (label as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 1), withAttributes: la)
+        }
+
+        // The status line under the title is too narrow for a close call's two offsets.
+        if case let .closeCall(offset, other) = doc.premasterStatus(entry) {
+            let label = String(format: "Check alignment: two positions fit almost equally · %+.3f s (plays) or %+.3f s", offset, other)
+            let la = attrs(.systemFont(ofSize: 10, weight: .semibold), NSColor.black, truncate: true)
+            let s = (label as NSString).size(withAttributes: la)
+            let r = NSRect(x: wave.minX + 6, y: wave.minY + 3, width: min(s.width + 8, wave.width - 12), height: s.height + 2)
+            Theme.warning.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+            (label as NSString).draw(in: r.insetBy(dx: 4, dy: 1), withAttributes: la)
         }
 
         if let px = playheadX(row: row) {

@@ -55,6 +55,8 @@ extension MainWindowController {
         case let .locate(version): locateSequenceFile(id, version: version)
         case .confirm: tapeDocument.confirmAlignment([id])
         case .align: presentAlign(id)
+        case .goToDifference: editor.goToDifference(id)
+        case .confirmDifference: tapeDocument.confirmDifference(id)
         }
     }
 

@@ -1,0 +1,25 @@
+# Closing an untitled document with three takes, the last one undone (its file stays in the package), and one take
+# processed (Remove DC; processed audio made from a recording adds nothing, and keeps its take on the timeline).
+# Done when the question says "This document holds 3 recordings that exist nowhere else, 1 of them no longer on the
+# timeline. If you don't save, they go to the Trash.", Command Delete moves the package to the Trash, and the three
+# takes and the processed file are there with checksums unchanged.
+wait 1
+new
+testrecording /tmp/tape-m6-a.wav
+testrecording /tmp/tape-m6-a.wav
+testrecording /tmp/tape-m6-a.wav
+key cmd+z
+mouse click f100000 wave
+menu Remove DC Offset...
+wait 0.5
+sheet return
+waitApply
+ownaudio
+untitled
+stampown
+closewindow
+alert
+alertkey cmd-delete
+package
+trashed
+quit

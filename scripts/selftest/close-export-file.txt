@@ -1,0 +1,29 @@
+# One file from disk with an edit (its end trimmed to 5 s): closing asks "Export the audio before closing?" with the
+# file text. Return opens the export: mix, the file's own format (WAV 24 bit 48 kHz) and folder, named "<name> edit".
+# Exported, the window closes without a second question, the package is removed (nothing exists only in it), the
+# exported file is the trimmed 240000 frames, and the original has the same size, date and checksum as before.
+wait 1
+sequence testfile copy /tmp/tape-m6-a.wav /tmp/tape-close/take-from-disk.wav
+stamp /tmp/tape-close/take-from-disk.wav
+import /tmp/tape-close/take-from-disk.wav
+waitLoaded
+fit
+set snap off
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f260000 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+closestate
+untitled
+closewindow
+alert
+alertkey return
+export state
+exportto "/tmp/tape-close/take-from-disk edit.wav"
+sheet return
+waitExport
+package
+fileinfo "/tmp/tape-close/take-from-disk edit.wav"
+stamp /tmp/tape-close/take-from-disk.wav
+quit

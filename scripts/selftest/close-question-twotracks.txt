@@ -1,0 +1,14 @@
+# A project with regions on two tracks cannot be one audio file without losing the tracks: closing asks the
+# project question as built ("Save this project before closing?"), with no Export Audio… button.
+wait 1
+import /tmp/tape-m6-a.wav
+waitLoaded
+key cmd+shift+m
+key cmd+t
+import /tmp/tape-m6-b.wav
+waitLoaded
+closestate
+closewindow
+alert
+alertkey escape
+quit

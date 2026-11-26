@@ -1,0 +1,22 @@
+# Closing an untitled document that owns no audio: a sequence built from files on disk.
+# Media: python3 scripts/selftest/make-premaster-loop.py.
+# Done when the question says "Your audio files stay where they are…" with Save…, Cancel and Don't Save (Return,
+# Escape, Command D), Escape and Command Delete leave it open, Command D closes it and deletes its package, and both
+# files on disk have the same size, date and checksum before and after.
+wait 1
+new
+stamp "/tmp/tape-loop/masters/Loop 01 Master.wav" "/tmp/tape-loop/masters/Loop Fade Out 02 Master.wav"
+key cmd+shift+r
+sequence drop end "/tmp/tape-loop/masters/Loop 01 Master.wav" "/tmp/tape-loop/masters/Loop Fade Out 02 Master.wav"
+sequence waitloaded
+untitled
+closewindow
+alert
+alertkey escape
+closewindow
+alertkey cmd-delete
+alertkey cmd-d
+untitled
+package
+stamp "/tmp/tape-loop/masters/Loop 01 Master.wav" "/tmp/tape-loop/masters/Loop Fade Out 02 Master.wav"
+quit

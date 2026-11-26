@@ -129,9 +129,39 @@ public struct SourceRef: Codable, Equatable, Hashable, Identifiable, Sendable {
         case package(fileName: String)
     }
 
+    /// How a file in the package's `sources/` came to be there. Optional, so no format change: older documents and
+    /// builds have none, and a file without one counts as audio that exists nowhere else.
+    public enum Origin: Codable, Equatable, Hashable, Sendable {
+        /// Written by the record engine.
+        case recorded
+        /// Rendered by a process from source `from`.
+        case processed(from: UUID)
+        /// Copied by Consolidate from a file outside the package, which had `size` bytes and was modified at
+        /// `modified` then. Both are nil in documents of the build before they were kept.
+        case consolidated(path: String, bookmark: Data?, size: Int64? = nil, modified: Date? = nil)
+    }
+
+    /// Size and modification date of a file, to tell whether it changed.
+    public struct FileFacts: Equatable, Sendable {
+        public var size: Int64
+        public var modified: Date
+
+        public init(size: Int64, modified: Date) {
+            self.size = size
+            self.modified = modified
+        }
+
+        public init?(url: URL) {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                  let size = values.fileSize, let modified = values.contentModificationDate else { return nil }
+            self.init(size: Int64(size), modified: modified)
+        }
+    }
+
     public var id: UUID
     public var name: String
     public var location: Location
+    public var origin: Origin?
     /// Native rate of the file.
     public var sampleRate: Double
     public var channelCount: Int
@@ -141,10 +171,11 @@ public struct SourceRef: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var preRollFrames: Int64?
 
     public init(id: UUID = UUID(), name: String, location: Location, sampleRate: Double, channelCount: Int, frameCount: Int64,
-                preRollFrames: Int64? = nil) {
+                preRollFrames: Int64? = nil, origin: Origin? = nil) {
         self.id = id
         self.name = name
         self.location = location
+        self.origin = origin
         self.sampleRate = sampleRate
         self.channelCount = channelCount
         self.frameCount = frameCount
@@ -235,6 +266,13 @@ public struct Project: Equatable, Sendable {
     }
 
     public var length: Int64 { regions.map(\.end).max() ?? 0 }
+
+    /// The project without its sequence: what the timeline plays and the mix export writes.
+    public var timeline: Project {
+        var p = self
+        p.sequence = nil
+        return p
+    }
 
     /// Channels the mix renders and plays: always stereo, whatever the first source had. `channelCount` keeps the
     /// first source's count; sessions recorded with more than two channels keep them.

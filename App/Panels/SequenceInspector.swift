@@ -250,9 +250,53 @@ private struct TrackSection: View {
                 }
                 .controlSize(.small)
             }
+        case let .closeCall(offset, other):
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Check alignment: two positions fit almost equally. The first plays until you confirm it or align by hand.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+                SequenceInspectorStyle.row("Offset", String(format: "%+.4f s (plays)", offset))
+                SequenceInspectorStyle.row("Or", String(format: "%+.4f s", other))
+                HStack {
+                    Button("Confirm") { document.confirmAlignment([entry.id]) }
+                    Button("Align...") {
+                        NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
+                    }
+                }
+                .controlSize(.small)
+            }
         case let .aligned(offset, byHand):
             SequenceInspectorStyle.row("Offset", String(format: "%+.4f s", offset) + (byHand ? " (by hand)" : " (found)"))
                 .help("Where the master's first sample lies in the pre-master. Nothing is shifted, stretched or resampled.")
+            differenceStatus
+        }
+    }
+
+    @ViewBuilder private var differenceStatus: some View {
+        switch document.premasterDifference(entry) {
+        case let .differs(d)?:
+            VStack(alignment: .leading, spacing: 4) {
+                if d.confirmed {
+                    SequenceInspectorStyle.row("Differs", "\(d.place), confirmed")
+                } else {
+                    Label(d.warning.prefix(1).uppercased() + d.warning.dropFirst(), systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11)).foregroundStyle(.orange)
+                }
+                HStack {
+                    Button("Go To") { editor.goToDifference(entry.id) }
+                    if !d.confirmed { Button("Confirm") { document.confirmDifference(entry.id) } }
+                }
+                .controlSize(.small)
+            }
+        case .checking?:
+            Text("Checking against the master...").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
+        case .failed?:
+            Label("Could not check against the master.", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11)).foregroundStyle(.orange)
+        case .clean?:
+            SequenceInspectorStyle.row("Against master", "follows it throughout")
+        case nil:
+            EmptyView()
         }
     }
 

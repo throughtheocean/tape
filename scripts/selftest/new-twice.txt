@@ -1,0 +1,7 @@
+# Two new documents within the same second: each gets its own window and package, so 3 windows with the first one,
+# and the front package is named "Untitled <second> 2.tape" when both fell into the same second.
+wait 1
+new
+new
+untitled
+quit

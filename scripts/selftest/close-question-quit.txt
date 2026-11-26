@@ -1,0 +1,29 @@
+# Quitting never asks "Save this document before closing?" and never deletes an untitled document that holds
+# anything. askquit runs Command Q's questions without quitting; restart then does what a quit and the next start do,
+# in one run (nothing is written to the settings). Media: python3 scripts/selftest/make-premaster-loop.py.
+# Done when, with three documents (the empty one from the start, a sequence from files, one with a take), askquit
+# asks only the export question it always asked ("Save this session or export its audio before quitting?") for the
+# two with something in them, Quit goes on, both packages are still there, the empty one is removed, and after the
+# restart exactly those two open again, the take intact; the files on disk are untouched.
+wait 1
+untitled
+new
+key cmd+shift+r
+sequence drop end "/tmp/tape-loop/masters/Loop 01 Master.wav"
+sequence waitloaded
+untitled
+new
+testrecording /tmp/tape-m6-a.wav
+untitled
+stampown
+stamp "/tmp/tape-loop/masters/Loop 01 Master.wav" /tmp/tape-m6-a.wav
+askquit
+alert
+alertbutton Quit
+alert
+alertbutton Quit
+restart
+package
+stampown
+stamp "/tmp/tape-loop/masters/Loop 01 Master.wav" /tmp/tape-m6-a.wav
+quit

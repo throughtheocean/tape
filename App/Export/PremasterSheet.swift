@@ -53,9 +53,18 @@ final class PremasterSession: ObservableObject {
             return .blocked("pre-master not aligned" + (e.premaster?.confidence.map { String(format: " (match score %.2f)", $0) } ?? "")
                             + "; align it by hand or replace it")
         case .check: return .blocked("file changed, check alignment: Confirm it or align again")
+        case let .closeCall(offset, other):
+            return .blocked(String(format: "check alignment: two positions fit almost equally (%+.3f s and %+.3f s); Confirm the first or align by hand",
+                                   offset, other))
         case .aligned:
             guard let take = doc.take(e, .premaster) else { return .blocked("pre-master not aligned") }
-            return .take(take)
+            switch doc.premasterDifference(e) {
+            case let .differs(d)? where !d.confirmed:
+                return .blocked("pre-master \(d.warning)\(d.warning.hasSuffix(".") ? "" : ";") Go To, listen, then Confirm, or replace it")
+            case .checking?: return .blocked("still checking the pre-master against the master")
+            case .failed?: return .blocked("the pre-master could not be checked against the master")
+            default: return .take(take)
+            }
         }
     }
 

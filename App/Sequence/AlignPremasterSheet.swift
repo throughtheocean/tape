@@ -16,6 +16,8 @@ final class AlignSession: ObservableObject {
     @Published private(set) var finding = false
     /// The last automatic match: from the row, or from Find Again in this sheet.
     @Published private(set) var match: (offset: Double, confidence: Double)?
+    /// The second place of that match when it was a close call.
+    @Published private(set) var other: Double?
     /// Find Again ran here and its offset was taken (until moved by hand again).
     @Published private(set) var usesFound = false
     @Published private(set) var error: String?
@@ -36,6 +38,7 @@ final class AlignSession: ObservableObject {
         needsCheck = doc.needsCheck(e)
         offset = p.offset ?? 0
         if let o = p.offset, let c = p.confidence { match = (o, c) }
+        if !p.setByHand { other = p.closeCall?.other }
         let rate = max(doc.currentFile(e).sampleRate, 1)
         viewStart = max(0, Double(e.trimStart) / rate - 0.25)
         span = 2
@@ -92,6 +95,7 @@ final class AlignSession: ObservableObject {
                 let m = try await editor.document.findOffset(e)
                 found = m
                 match = (m.offset, m.confidence)
+                other = m.alternative
                 offset = m.offset
                 usesFound = true
             } catch {
@@ -319,15 +323,23 @@ struct AlignPremasterSheet: View {
                 let clear = m.confidence >= PremasterAlignment.clearConfidence
                 Text(String(format: "Automatic match: %+.3f ms, score %.2f", m.offset * 1000, m.confidence))
                     .monospacedDigit()
-                Text(clear ? String(format: "(clear from %.2f)", PremasterAlignment.clearConfidence)
-                         : String(format: "(below %.2f: not trusted)", PremasterAlignment.clearConfidence))
-                    .foregroundStyle(clear ? Color.tapeSecondary : .orange)
+                if let other = session.other {
+                    Text(String(format: "two positions fit almost equally; the other is %+.3f ms", other * 1000))
+                        .monospacedDigit().foregroundStyle(.orange)
+                    Button("Try Other") { session.setByHand(other) }
+                        .help("Moves the offset to the second place, to listen. Set Offset keeps it, as set by hand.")
+                } else {
+                    Text(clear ? String(format: "(clear from %.2f)", PremasterAlignment.clearConfidence)
+                             : String(format: "(below %.2f: not trusted)", PremasterAlignment.clearConfidence))
+                        .foregroundStyle(clear ? Color.tapeSecondary : .orange)
+                }
             } else {
                 Text("No automatic match yet.").foregroundStyle(Color.tapeSecondary)
             }
             Spacer()
             if session.needsCheck, !session.changed {
-                Text("A file changed since this offset was set by hand: check it, then Confirm.").foregroundStyle(.orange)
+                Text(session.originalByHand ? "A file changed since this offset was set by hand: check it, then Confirm."
+                                            : "Check which position is right, then Confirm.").foregroundStyle(.orange)
             } else if session.changed {
                 Text(session.usesFound ? "Found again: replaces the offset" : "Set by hand: kept until you change it")
                     .foregroundStyle(Color.tapeSecondary)

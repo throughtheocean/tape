@@ -1,0 +1,16 @@
+# The Untitled folder is the truth at the start, not the list in the settings.
+# Two projects that hold something, an empty package no Tape has open, and a broken package (project.json is not a
+# project). After a quit and a start without any list: both projects open again, the empty package is removed, the
+# broken one is named and stays, and nothing of it stops the others.
+wait 1
+testrecording /tmp/tape-m6-a.wav
+untitled
+new
+import /tmp/tape-m6-b.wav
+waitLoaded
+untitled
+makepackage empty Untitled Empty
+makepackage broken Untitled Broken
+restart nolist
+package
+quit

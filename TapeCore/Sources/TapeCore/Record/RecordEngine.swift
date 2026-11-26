@@ -39,6 +39,15 @@ public final class RecordEngine: @unchecked Sendable {
         public var sampleRate: Double
         public var channelCount: Int
         public var dropouts: Int64
+
+        public init(url: URL, frames: Int64, preRollFrames: Int64, sampleRate: Double, channelCount: Int, dropouts: Int64) {
+            self.url = url
+            self.frames = frames
+            self.preRollFrames = preRollFrames
+            self.sampleRate = sampleRate
+            self.channelCount = channelCount
+            self.dropouts = dropouts
+        }
     }
 
     public static let peakHoldSeconds = 1.5

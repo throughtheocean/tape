@@ -1,0 +1,16 @@
+# Second Tape of scripts/selftest-two-tapes.sh, started while the first one has its two projects open.
+# Done when its start leaves both alone (not opened, the empty one not removed), opening the take's project by hand
+# says it is open in another Tape, and after the first Tape was killed the same project opens here.
+wait 1
+launch
+openpackage @/tmp/tape-two/a-take
+alert
+alertkey return
+marker /tmp/tape-two/b-asked
+waitfile /tmp/tape-two/a-killed 30
+wait 0.5
+openpackage @/tmp/tape-two/a-take
+untitled
+stampown
+launch
+quit

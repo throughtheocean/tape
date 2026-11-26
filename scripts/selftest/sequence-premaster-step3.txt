@@ -35,6 +35,7 @@ sequence setpre 12 "/tmp/tape-premaster-step3-short.wav"
 sequence align 12 open
 sequence align 12 set 0
 sequence align 12 ok
+sequence aligned
 sequence premaster /tmp/tape-premaster-step3 tracks snapshot
 
 # A row without a pre-master: the export is blocked and names the row.

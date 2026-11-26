@@ -1,0 +1,25 @@
+# Closing an untitled document that holds recordings existing nowhere else (two takes, made from a copy of a file).
+# Done when the question is "Export the audio before closing?" saying "This project holds 2 recordings that exist
+# nowhere else…" with Export Audio…, Save Project…, Cancel and Move to Trash (Return, Command S, Escape, Command
+# Delete; destructive), Command S opens the save panel (cancelled: the project stays), Command D does nothing here, and Command Delete closes it and moves the
+# package to the Trash with both takes, checksums unchanged (`trashed` then removes it from the Trash). The file the
+# takes were copied from is untouched.
+wait 1
+new
+stamp /tmp/tape-m6-a.wav
+testrecording /tmp/tape-m6-a.wav
+testrecording /tmp/tape-m6-a.wav
+untitled
+stampown
+closewindow
+alert
+alertkey cmd-s
+savepanel cancel
+closewindow
+alertkey cmd-d
+alertkey cmd-delete
+untitled
+package
+trashed
+stamp /tmp/tape-m6-a.wav
+quit

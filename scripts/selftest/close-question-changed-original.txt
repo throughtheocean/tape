@@ -1,0 +1,25 @@
+# A consolidated copy whose original was written over since (a bounce over the same file) is the only copy of the old
+# version: it counts as an audio file that exists nowhere else.
+# 1. The original written again with the same audio a few seconds later (same size, new date): "1 audio file".
+# 2. The original replaced by other audio (other size): still "1 audio file".
+# Before either, while the original is as it was copied, nothing counts.
+wait 1
+sequence testfile copy /tmp/tape-m6-a.wav /tmp/tape-own-changed.wav
+import /tmp/tape-own-changed.wav
+waitLoaded
+menu Consolidate
+wait 1.5
+ownaudio
+sequence testfile touch /tmp/tape-own-changed.wav
+ownaudio
+closewindow
+alert
+alertkey escape
+sequence testfile copy /tmp/tape-m6-b.wav /tmp/tape-own-changed.wav
+ownaudio
+closewindow
+alert
+alertkey cmd-delete
+trashed
+removefile /tmp/tape-own-changed.wav
+quit

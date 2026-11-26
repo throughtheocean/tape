@@ -9,7 +9,8 @@ final class PairingSession: ObservableObject {
     /// A file aligned with a master: the full match and where the music differs at that offset.
     struct Found: Equatable {
         var match: PremasterAlignment.Match
-        var differs: [ClosedRange<Double>]
+        var difference: PremasterAlignment.Difference
+        var differs: [ClosedRange<Double>] { difference.ranges }
     }
 
     enum Result: Equatable {
@@ -147,7 +148,7 @@ final class PairingSession: ObservableObject {
             let m = try await envelope(murl), p = try await envelope(url)
             let found = try await Task.detached(priority: .userInitiated) { () -> Found in
                 let match = try PremasterAlignment.match(m, p)
-                return Found(match: match, differs: PremasterAlignment.differences(PremasterAlignment.sections(m, p, offset: match.offset)))
+                return Found(match: match, difference: PremasterAlignment.difference(m, p, offset: match.offset))
             }.value
             results[id, default: [:]][url] = .found(found)
         } catch {
@@ -165,12 +166,12 @@ final class PairingSession: ObservableObject {
     /// Adds every chosen pair in one undo step, with the match found for it (none when still aligning or failed:
     /// the row then aligns in the background as usual).
     func apply() {
-        var pairs: [(id: UUID, file: SequenceFile, match: PremasterAlignment.Match?)] = []
+        var pairs: [TapeDocument.PremasterPair] = []
         for row in rows {
             guard let url = row.choice, let file = try? SequenceFile.read(url) else { continue }
-            var match: PremasterAlignment.Match?
-            if case let .found(f) = results[row.id]?[url] { match = f.match }
-            pairs.append((row.id, file, match))
+            var found: Found?
+            if case let .found(f) = results[row.id]?[url] { found = f }
+            pairs.append(.init(id: row.id, file: file, match: found?.match, difference: found?.difference))
         }
         editor.document.addPremasters(pairs)
     }
@@ -198,9 +199,7 @@ final class PairingSession: ObservableObject {
         }
     }
 
-    static func differsText(_ ranges: [ClosedRange<Double>]) -> String {
-        "differs from the master at " + ranges.map { "\(clock($0.lowerBound))–\(clock($0.upperBound))" }.joined(separator: ", ")
-    }
+    static func differsText(_ f: Found) -> String { f.difference.stored(versions: [], offset: 0, previous: nil).warning }
 
     static func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
 
@@ -226,8 +225,9 @@ final class PairingSession: ObservableObject {
             line += " (\(Self.howText(row)))"
             switch result(row) {
             case let .found(f)?:
-                line += String(format: " offset %+.4f s score %.3f%@", f.match.offset, f.match.confidence, f.match.isClear ? "" : " NOT ALIGNED")
-                if !f.differs.isEmpty { line += "; " + Self.differsText(f.differs) }
+                line += String(format: " offset %+.4f s score %.3f%@", f.match.offset, f.match.confidence,
+                               f.match.isClear ? "" : f.match.alternative.map { String(format: " CLOSE CALL or %+.4f s", $0) } ?? " NOT ALIGNED")
+                if !f.differs.isEmpty { line += "; " + Self.differsText(f) }
             case .aligning?: line += " aligning"
             case let .failed(text)?: line += " failed: \(text)"
             case nil: break
@@ -238,7 +238,7 @@ final class PairingSession: ObservableObject {
                     var s = c.url.lastPathComponent
                     if case let .found(f)? = results[row.id]?[c.url] {
                         s += String(format: " %.3f at %+.4f s", f.match.confidence, f.match.offset)
-                        if !f.differs.isEmpty { s += " (" + Self.differsText(f.differs) + ")" }
+                        if !f.differs.isEmpty { s += " (" + Self.differsText(f) + ")" }
                     } else if let sc = c.score { s += String(format: " %.3f", sc) }
                     return s
                 }.joined(separator: "; ")
@@ -284,7 +284,7 @@ struct PairingSheet: View {
                                     Text(PairingSession.date(session.fileDates[c])).font(.system(size: 10)).foregroundStyle(Color.tapeSecondary)
                                 }
                                 if case let .found(f)? = session.result(row), !f.differs.isEmpty {
-                                    Label(PairingSession.differsText(f.differs), systemImage: "exclamationmark.triangle.fill")
+                                    Label(PairingSession.differsText(f), systemImage: "exclamationmark.triangle.fill")
                                         .font(.system(size: 10)).foregroundStyle(.orange)
                                 }
                                 if case .candidates = row.how {
@@ -360,8 +360,14 @@ struct PairingSheet: View {
         case let .found(f)?:
             let m = f.match
             if offset {
-                Text(m.isClear ? String(format: "%+.3f s", m.offset) : "not aligned")
-                    .monospacedDigit().foregroundStyle(m.isClear ? Color.primary : .orange)
+                if let other = m.alternative {
+                    Text(String(format: "%+.3f s or %+.3f s", m.offset, other))
+                        .monospacedDigit().foregroundStyle(.orange)
+                        .help("Check alignment: two positions fit almost equally. The first plays until confirmed in the sequence.")
+                } else {
+                    Text(m.isClear ? String(format: "%+.3f s", m.offset) : "not aligned")
+                        .monospacedDigit().foregroundStyle(m.isClear ? Color.primary : .orange)
+                }
             } else {
                 Text(String(format: "%.2f", m.confidence)).monospacedDigit().foregroundStyle(m.isClear ? Color.primary : .orange)
             }

@@ -320,6 +320,7 @@ final class RecordController: ObservableObject {
 
     func resetClip() { engine.resetClip() }
 
+    /// The window of `editor` closes: a take running into it is stopped and finished first.
     func editorClosing(_ editor: EditorController) {
         if isRecording, target === editor { stopRecording() }
     }
