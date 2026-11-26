@@ -1,0 +1,7 @@
+# Run by scripts/selftest-record-quit.sh after the first Tape quit with Stop Recording: what a start opens from the
+# Untitled folder, and the take in it.
+wait 1
+launch
+takeinfo
+ownaudio
+quit

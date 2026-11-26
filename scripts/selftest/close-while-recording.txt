@@ -1,5 +1,6 @@
-# Closing the window while a recording runs (default input): the take is stopped and finished first, then the
-# question comes and counts it as a recording. One track, so it is the audio-first question.
+# Closing the window while a recording runs (default input): "A recording is running." first. Stop Recording (no key
+# of its own, clicked) stops and finishes the take, then the close question comes and counts it as a recording.
+# One track, so it is the audio-first question.
 # Done when the question says "This project holds 1 recording that exists nowhere else. …", the take's file has every
 # frame the project knows of, and Command Delete puts it in the Trash with the take.
 wait 1
@@ -7,7 +8,11 @@ set preroll 0
 wait 2
 key r
 wait 2
-closewindow
+untitled
+key cmd+w
+alert
+alertbutton Stop Recording
+wait 0.5
 ownaudio
 takeinfo
 alert

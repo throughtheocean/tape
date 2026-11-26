@@ -1,0 +1,31 @@
+# Only the project being recorded into asks "A recording is running." While a take runs into the first window,
+# closing another one is as before: an empty one closes at once, one holding an edited file gets the close question
+# (Command D), and the take runs on without a gap throughout.
+wait 1
+set preroll 0
+wait 2
+key r
+wait 1
+recstate
+new
+wait 0.5
+closewindow
+new
+import /tmp/tape-m6-a.wav
+waitLoaded
+fit
+set snap off
+mouse move f287500 wave
+mouse down f287500 wave
+mouse drag f240000 wave
+mouse up f240000 wave
+closewindow
+alert
+alertkey cmd-d
+wait 1
+recstate
+untitled
+key r
+wait 1
+takeinfo copy /tmp/tape-rec/other-window
+quit

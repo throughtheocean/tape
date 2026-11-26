@@ -1,0 +1,26 @@
+# Command Q while a take runs: the question "A recording is running." with the quit text comes first and the take
+# runs on under it. Return, then Escape (real key presses) are Keep Recording: the quit is cancelled, Tape runs on,
+# the take goes on without a gap. recstate and check-take.py as in record-keep-close.txt.
+wait 1
+set preroll 0
+wait 2
+key r
+wait 2
+recstate
+quitkey
+alert
+wait 1
+recstate
+alertpress return
+wait 1
+recstate
+quitkey
+wait 1
+alertpress escape
+wait 1
+recstate
+untitled
+key r
+wait 1
+takeinfo copy /tmp/tape-rec/keep-quit
+quit

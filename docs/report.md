@@ -2168,3 +2168,41 @@ By hand:
 ### Note
 
 Your `Untitled/` folder's five old packages (12 to 22 November) each hold regions. They are not in the reopen list, so they have not opened so far. Under the new rule, the next launch opens all five. Close them with Don't Save, or move them out of the folder, if you don't need them.
+
+## Do not stop a recording by accident
+
+Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed. This replaces point 3 of part 2: closing or quitting no longer stops a running take before asking.
+
+### What works
+
+- **Command W, the close button or File › Close on the window being recorded into, and Command Q:** these first ask "A recording is running.", with the text "Stop the recording to close this project?" or "Stop the recording to quit Tape?". The take runs on while the question is open.
+  - **Keep Recording** (Return and Escape): nothing happens. The take goes on without a gap, the window stays open, and the quit is cancelled.
+  - **Stop Recording** has no key of its own. It stops and finishes the take, then everything goes on as built: the close question counts the take as a recording, or the quit goes on, with its own question if one is due.
+- This applies to saved projects too, because closing a saved project used to stop the take as well. It does not apply to any other window: closing another window while a take runs is as before.
+- Escape: an `NSAlert` button has only one key, and Keep Recording's is Return. So an invisible button in the alert window carries Escape and clicks Keep Recording. It sits outside the alert's layout, so the sheet looks like any other two-button alert.
+- A logout or restart of the Mac also asks Tape to quit. While a take runs, that now stops at this question too.
+
+### How to check
+
+Run `scripts/selftest.sh scripts/selftest/<name>.txt 60` and read `/tmp/tape-selftest.log`. These tests record from the default input. In the log, `recstate` compares how many frames the take grew by with the time that passed since the first `recstate`. The frames grow in 100 ms blocks, so "off" swings by up to a block either way. A gap would add up and stay. `dropouts` is the engine's own count of lost or skipped input. `scripts/selftest/check-take.py <take> <frame>…` looks in the file one second either side of a moment for runs of exact zeros, the trace of a dropout written as silence.
+
+| Test | Shows |
+|---|---|
+| `record-keep-close.txt` | Command W twice during a take, answered with a real Escape, then a real Return: the question was open each time, the take ran on, "off" stayed between −33 and +36 ms, 0 dropouts; the window stayed; file and project 412800 frames |
+| `record-keep-quit.txt` | Command Q twice, real Return, then real Escape: the same, "off" within ±3 ms, Tape still running |
+| `close-while-recording.txt` | Command W, Stop Recording: the close question says "This project holds 1 recording that exists nowhere else", the take is complete (124800 = 124800 frames), Move to Trash puts it in the Trash |
+| `scripts/selftest-record-quit.sh` | Tape A records, Command Q, Stop Recording, and quits on its own; Tape B starts on the same folder, opens that project, the take is complete (124800 = 124800) and counted as a recording |
+| `record-other-window.txt` | while a take runs into the first window: an empty second window closes at once, an edited one gets its close question; the take runs on, 0 dropouts |
+
+`check-take.py` on the three kept takes: the longest run of exact zeros is 2 frames, in the whole take and around each question. The test input is very quiet (−118.6 dBFS) but never exactly silent, so a dropout written as silence would show.
+
+By hand: record, press Command W, wait a few seconds, press Escape or Return, keep recording, and stop with R. The take plays through the moment without a break. The same goes for Command Q.
+
+Also rerun, with the same results as before: `quit-ask`, `close-question-quit`, `close-question-recordings` and `close-no-question`. The Release binary has none of the new test commands (`alertpress`, `recstate`, `quitkey`, `takeinfo copy`).
+
+### Test harness changes (Debug only)
+
+- `alertpress return|escape` sends a real key down and key up to the open alert, after making Tape active and the sheet the key window. A self-test Tape is often not the active app, and without a key window Return reaches no default button. `alertkey` clicks the default button directly, so it would not have caught that.
+- `quitkey` sends Command Q from the run loop. Sent from inside a main-queue block, the script itself stalled while the quit waited for its answer.
+- Menu keys whose action belongs to the window (Command W) go to the front window when there is no key window.
+- `alert [png]` also lists the invisible Escape button and can save a picture of the sheet. `takeinfo copy <folder>` keeps the take after the run. `recstate` is described above.

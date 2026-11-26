@@ -1,0 +1,29 @@
+# Command W while a take runs (default input, no pre-roll): the question "A recording is running." comes first and
+# the take runs on under it. Escape, then Return (both real key presses) are Keep Recording: the window stays, the
+# take goes on. recstate compares the frames the take grew by with the time that passed (off by a buffer at most);
+# check-take.py looks at the file around the two moments. R stops the take at the end.
+wait 1
+set preroll 0
+wait 2
+key r
+wait 2
+recstate
+key cmd+w
+alert /tmp/tape-recording-question.png
+wait 1
+recstate
+alertpress escape
+wait 1
+recstate
+key cmd+w
+wait 1
+recstate
+alertpress return
+wait 1
+recstate
+untitled
+key r
+wait 1
+takeinfo copy /tmp/tape-rec/keep-close
+recstate
+quit

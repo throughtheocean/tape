@@ -45,14 +45,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // A running take is finished before anything is asked, so the question counts it; a cancelled quit
-        // does not start it again.
-        if RecordController.shared.isRecording { RecordController.shared.stopRecording() }
-        guard !isScripted else { return .terminateNow }
-        let pending = controllers.filter(\.needsQuitQuestion)
-        guard !pending.isEmpty else { return .terminateNow }
-        askBeforeQuit(pending[...]) { NSApp.reply(toApplicationShouldTerminate: $0) }
+        let recorder = RecordController.shared
+        if let c = controllers.first(where: { $0.editor === recorder.recordingInto }) {
+            c.askToStopRecording(quitting: true) { stop in
+                guard stop else { return NSApp.reply(toApplicationShouldTerminate: false) }
+                // Finished first, so the quit question counts the take.
+                recorder.stopRecording()
+                DispatchQueue.main.async { self.quitQuestions { NSApp.reply(toApplicationShouldTerminate: $0) } }
+            }
+            return .terminateLater
+        }
+        if recorder.isRecording { recorder.stopRecording() }
+        guard !isScripted, controllers.contains(where: \.needsQuitQuestion) else { return .terminateNow }
+        quitQuestions { NSApp.reply(toApplicationShouldTerminate: $0) }
         return .terminateLater
+    }
+
+    private func quitQuestions(_ done: @escaping (Bool) -> Void) {
+        let pending = isScripted ? [] : controllers.filter(\.needsQuitQuestion)
+        askBeforeQuit(pending[...], done: done)
     }
 
     /// One question per document, in turn; Cancel on any of them stops the quit.

@@ -225,9 +225,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { tapeDocument.undoManager }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if RecordController.shared.recordingInto === editor {
+            askToStopRecording(quitting: false) { stop in
+                guard stop else { return }
+                RecordController.shared.stopRecording()
+                // The question's sheet is still attached while this runs.
+                DispatchQueue.main.async { if self.windowShouldClose(sender) { sender.close() } }
+            }
+            return false
+        }
         guard tapeDocument.isUntitled else { return true }
-        // A take running into this window is finished first, so the question counts it as a recording.
-        RecordController.shared.editorClosing(editor)
         if tapeDocument.isEmpty { return true }
         let ownAudio = tapeDocument.ownAudio
         let audioFirst = tapeDocument.playsAsOneFile
@@ -277,6 +284,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         alert.addButton(withTitle: "OK")
         openAlert = alert
         alert.beginSheetModal(for: window) { _ in MainActor.assumeIsolated { self.openAlert = nil } }
+    }
+
+    /// Before closing or quitting while a take runs into this window. Keep Recording (Return and Escape) changes
+    /// nothing; the take runs on while the question is open.
+    static func recordingQuestion(quitting: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "A recording is running."
+        alert.informativeText = quitting ? "Stop the recording to quit Tape?" : "Stop the recording to close this project?"
+        alert.addButton(withTitle: "Keep Recording")
+        alert.addButton(withTitle: "Stop Recording").keyEquivalent = ""
+        // A button has one key and Keep Recording's is Return, so Escape goes to an invisible one that answers the same.
+        let escape = NSButton(frame: .zero)
+        escape.isTransparent = true
+        escape.keyEquivalent = "\u{1b}"
+        escape.target = alert.buttons[0]
+        escape.action = #selector(NSButton.performClick(_:))
+        alert.layout()
+        alert.window.contentView?.addSubview(escape)
+        return alert
+    }
+
+    /// Asks `recordingQuestion` as a sheet on this window; `stop` is true for Stop Recording.
+    func askToStopRecording(quitting: Bool, _ stop: @escaping (Bool) -> Void) {
+        guard let window, window.attachedSheet == nil else { return stop(false) }
+        let alert = Self.recordingQuestion(quitting: quitting)
+        openAlert = alert
+        window.makeKeyAndOrderFront(nil)
+        alert.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated {
+                self.openAlert = nil
+                stop(response == .alertSecondButtonReturn)
+            }
+        }
     }
 
     enum SaveAnswer { case export, save, discard, cancel }

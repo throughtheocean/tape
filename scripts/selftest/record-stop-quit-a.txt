@@ -1,0 +1,14 @@
+# Run by scripts/selftest-record-quit.sh. Command Q while a take runs, then Stop Recording: the take is finished and
+# Tape quits (a self-test asks no quit question). The project stays in the Untitled folder.
+wait 1
+set preroll 0
+wait 2
+key r
+wait 2
+untitled
+quitkey
+alert
+alertbutton Stop Recording
+wait 5
+log still running: the quit did not go on
+quit

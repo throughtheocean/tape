@@ -61,6 +61,7 @@ final class SelfTest {
     private var packages: [String] = []
     /// The helper process started by `spawn`.
     private var spawned: Process?
+    private var lastRecState: (frames: Int64, at: TimeInterval)?
 
     private func stampLine(_ url: URL) -> String {
         let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -273,8 +274,20 @@ final class SelfTest {
                 let name = k == "\r" ? "Return" : k == "\u{1b}" ? "Escape" : k == "\u{8}" ? "Delete" : k.uppercased()
                 return k.isEmpty ? "no key" : (b.keyEquivalentModifierMask.contains(.command) ? "Command " : "") + name
             }
-            write("alert '\(alert.messageText)' text '\(alert.informativeText)' buttons "
-                  + alert.buttons.map { "[\($0.title): \(key($0))\($0.hasDestructiveAction ? ", destructive" : "")]" }.joined(separator: " "))
+            var line = "alert '\(alert.messageText)' text '\(alert.informativeText)' buttons "
+                + alert.buttons.map { "[\($0.title): \(key($0))\($0.hasDestructiveAction ? ", destructive" : "")]" }.joined(separator: " ")
+            for case let hidden as NSButton in alert.window.contentView?.subviews ?? [] where hidden.isTransparent {
+                if let to = hidden.target as? NSButton { line += " hidden key [\(key(hidden)) clicks \(to.title)]" }
+            }
+            write(line)
+            if let path = args.first {
+                let view = alert.window.contentView!
+                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                    write("alert picture \(path): \(Int(view.bounds.width))x\(Int(view.bounds.height))")
+                }
+            }
         case "alertbutton":
             // alertbutton <title>: clicks that button of the open alert, whichever window it is on.
             let title = args.joined(separator: " ")
@@ -308,6 +321,50 @@ final class SelfTest {
             try await Task.sleep(nanoseconds: 300_000_000)
             write("alertkey \(arg): handled \(handled); alert now \(owner.openAlert.map { "'\($0.messageText)'" } ?? "closed"); "
                   + "sheet \(owner.window?.attachedSheet.map { String(describing: type(of: $0)) } ?? "none")")
+        case "alertpress":
+            // alertpress return|escape: a real key down sent through the app to the open alert, as typed.
+            guard let owner = app?.controllers.first(where: { $0.openAlert != nil }), let alert = owner.openAlert,
+                  let arg = args.first else { return write("alertpress: no alert") }
+            let (chars, code): (String, UInt16) = arg == "escape" ? ("\u{1b}", 53) : ("\r", 36)
+            // As when the user works in Tape: the sheet is the key window (a self-test Tape is often not active).
+            NSApp.activate(ignoringOtherApps: true)
+            for _ in 0..<40 where NSApp.keyWindow !== alert.window {
+                alert.window.makeKey()
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let keyBefore = NSApp.keyWindow === alert.window ? "the alert" : NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: alert.window.windowNumber, context: nil, characters: chars,
+                                            charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                    NSApp.sendEvent(e)
+                }
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("alertpress \(arg): key window was \(keyBefore), alert now \(owner.openAlert.map { "'\($0.messageText)'" } ?? "closed"); "
+                  + "recording \(RecordController.shared.isRecording); \(app?.controllers.count ?? 0) window(s)")
+        case "recstate":
+            // recstate: frames the running take has, against the time since the first recstate of this take. The
+            // frames grow in blocks, so "off" swings by a block (about 100 ms) either way; a gap adds up and stays.
+            let r = RecordController.shared, s = r.engine.currentStatus()
+            let now = ProcessInfo.processInfo.systemUptime
+            var line = "recstate: recording \(r.isRecording), frames \(s.recordedFrames), dropouts \(s.dropouts)"
+            if let (frames, at) = lastRecState, r.isRecording, s.sampleRate > 0 {
+                let got = s.recordedFrames - frames, expected = (now - at) * s.sampleRate
+                line += String(format: "; +%lld in %.3f s since the first, expected %.0f, off %.1f ms", got, now - at, expected,
+                               (Double(got) - expected) / s.sampleRate * 1000)
+            } else if r.isRecording {
+                lastRecState = (s.recordedFrames, now)
+            }
+            if !r.isRecording { lastRecState = nil }
+            write(line)
+        case "quitkey":
+            // quitkey: Command Q, sent so the script runs on while the quit waits for an answer.
+            // From the run loop, as a key press comes: inside a main queue block, the main queue (this script) would
+            // stall while the quit waits.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            write("quitkey: alert \(app?.controllers.lazy.compactMap(\.openAlert).first.map { "'\($0.messageText)'" } ?? "none")")
         case "savepanel":
             // savepanel [cancel]: what the save panel left open by Save Project… offers; cancel closes it.
             if let panel = c.window?.attachedSheet as? NSSavePanel {
@@ -370,6 +427,14 @@ final class SelfTest {
                 let url = c.tapeDocument.package.resolve(ref)
                 let frames = (try? AVAudioFile(forReading: url))?.length ?? -1
                 write("takeinfo \(ref.name): file \(frames) frames, project \(ref.frameCount) frames, complete \(frames == ref.frameCount && frames > 0)")
+                if args.first == "copy", args.count > 1 {
+                    // takeinfo copy <folder>: the take kept outside the package, which the runner removes.
+                    let to = URL(fileURLWithPath: args[1]).appendingPathComponent(ref.name)
+                    try? FileManager.default.createDirectory(atPath: args[1], withIntermediateDirectories: true)
+                    try? FileManager.default.removeItem(at: to)
+                    try FileManager.default.copyItem(at: url, to: to)
+                    write("take copied to \(to.path)")
+                }
             }
         case "stampown":
             // stampown: size, date and checksum of each audio file in the front document's own sources/.
@@ -706,6 +771,10 @@ final class SelfTest {
             write("performed Redo")
         } else if NSApp.sendAction(action, to: nil, from: item) {
             write("sent \(item.title)")
+        } else if let window = controller.window, window.responds(to: action) {
+            // A self-test Tape is often not the active app, so it has no key window to send the action to.
+            window.perform(action, with: item)
+            write("sent \(item.title) to the window")
         } else {
             write("not handled: \(item.title)")
         }
