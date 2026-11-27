@@ -445,6 +445,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowWillClose(_ notification: Notification) {
         RecordController.shared.editorClosing(editor)
+        progressSheet?.flag.cancel()
         editor.playback.shutdown()
         if !trashedOnClose { tapeDocument.flushSaves() }
         if !trashedOnClose, tapeDocument.isUntitled, tapeDocument.isEmpty || discardOnClose { tapeDocument.deletePackage() }
@@ -682,6 +683,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var processSheet: NSWindow?
     private(set) var processSession: ProcessSession?
     var openAlert: NSAlert?
+    /// A search for missing files is running.
+    var locatingFiles = false
+    /// The progress sheet of a folder search or a self-contained copy, while it runs.
+    var progressSheet: ProgressSheet?
 
     @objc func showProcess(_ sender: Any?) {
         guard let window, processSheet == nil,
@@ -1031,6 +1036,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             if editor.sequenceMode, Self.timelineEdits.contains(action), !Self.sequenceEdits.contains(action) { return false }
             if !editor.sequenceMode, Self.sequenceOnly.contains(action) { return false }
         }
+        switch item.action {
+        case #selector(locateMissingFiles(_:)):
+            return window?.attachedSheet == nil && !locatingFiles && tapeDocument.missingFileCount > 0
+        case #selector(locateRegionSource(_:)):
+            return window?.attachedSheet == nil && offlineSource(item) != nil
+        case #selector(saveSelfContainedCopy(_:)):
+            return window?.attachedSheet == nil && progressSheet == nil && !tapeDocument.isEmpty && !RecordController.shared.isRecording
+        default: break
+        }
         if editor.sequenceMode { return validateSequenceItem(item, editingText: editingText) }
         switch item.action {
         case #selector(togglePlay(_:)):
@@ -1076,7 +1090,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = editor.sequenceMode ? .on : .off
             return !RecordController.shared.isRecording
         case #selector(importAudio(_:)):
-            item.title = "Import Audio..."
+            item.title = "Import Audio…"
             return true
         case #selector(hearCompareVersion(_:)):
             item.state = editor.compare && editor.compareSlot == item.tag ? .on : .off
@@ -1117,7 +1131,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(bladeRegions(_:)), #selector(selectAll(_:)):
             return !tapeDocument.project.regions.isEmpty
         case #selector(showExport(_:)), #selector(exportRegion(_:)), #selector(showExportEachRegion(_:)):
-            if item.action == #selector(showExport(_:)) { item.title = "Export..." }
+            if item.action == #selector(showExport(_:)) { item.title = "Export…" }
             return window?.attachedSheet == nil && !RecordController.shared.isRecording && !editor.project.regions.isEmpty
         case #selector(showProcess(_:)):
             return processSheet == nil && fadeSheet == nil && !RecordController.shared.isRecording && ProcessSession.canProcess(editor)
@@ -1154,7 +1168,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = .off
             return true
         case #selector(importAudio(_:)):
-            item.title = "Add Files..."
+            item.title = "Add Files…"
             return window?.attachedSheet == nil
         case #selector(nextTransition(_:)), #selector(previousTransition(_:)):
             return editor.sequenceTimeline.slots.count > 1
@@ -1207,10 +1221,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let e = editor.singleSelectedEntry
             if editor.sequenceVersion == .premaster {
                 let missing = e.map { tapeDocument.isPremasterMissing($0) } == true
-                item.title = e?.premaster == nil ? "Set Pre-master..." : missing ? "Locate Pre-master..." : "Replace Pre-master..."
+                item.title = e?.premaster == nil ? "Set Pre-master…" : missing ? "Locate Pre-master…" : "Replace Pre-master…"
             } else {
                 let missing = e.map { tapeDocument.isMissing($0) } == true
-                item.title = missing ? "Locate Master..." : "Replace Master..."
+                item.title = missing ? "Locate Master…" : "Replace Master…"
             }
             return e != nil && window?.attachedSheet == nil
         case #selector(toggleSequenceVersion(_:)):
@@ -1218,7 +1232,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return !editingText
         case #selector(setSequencePremaster(_:)):
             let e = editor.singleSelectedEntry
-            item.title = e?.premaster == nil ? "Set Pre-master..." : "Replace Pre-master..."
+            item.title = e?.premaster == nil ? "Set Pre-master…" : "Replace Pre-master…"
             return e != nil && window?.attachedSheet == nil
         case #selector(removeSequencePremaster(_:)):
             return !editingText && editor.selectedSequenceEntries.contains { $0.premaster != nil }
@@ -1233,7 +1247,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(showSequenceFileInFinder(_:)):
             return editor.singleSelectedEntry.map { !tapeDocument.isMissing($0) } == true
         case #selector(showExport(_:)):
-            item.title = "Export Pre-master..."
+            item.title = "Export Pre-master…"
             return window?.attachedSheet == nil && !editor.sequence.entries.isEmpty
         default:
             return true

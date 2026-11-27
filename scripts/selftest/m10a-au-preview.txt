@@ -11,7 +11,7 @@ mouse drag f120000 wave:2 shift
 mouse up f120000 wave:2 shift
 measure engine track1 before
 measure engine track2 before
-menu Compressor...
+menu Compressor…
 wait 0.5
 param threshold -40
 preview on

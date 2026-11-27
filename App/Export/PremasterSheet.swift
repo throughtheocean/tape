@@ -224,7 +224,7 @@ struct PremasterSheet: View {
                             .truncationMode(.middle)
                             .foregroundStyle(session.folder == nil ? Color.tapeSecondary : Color.tapePrimary)
                         Spacer()
-                        Button("Choose...") { if let w = window() { session.chooseFolder(in: w) } }
+                        Button("Choose…") { if let w = window() { session.chooseFolder(in: w) } }
                     }
                 }
             }

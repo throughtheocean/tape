@@ -147,7 +147,7 @@ private struct TrackSection: View {
                 .lineLimit(3)
                 .textSelection(.enabled)
             HStack {
-                Button(document.isMissing(entry) ? "Locate..." : "Replace Master...") {
+                Button(document.isMissing(entry) ? "Locate…" : "Replace Master…") {
                     NSApp.sendAction(#selector(MainWindowController.replaceSequenceMaster(_:)), to: nil, from: nil)
                 }
                 Button("Show in Finder") {
@@ -170,7 +170,7 @@ private struct TrackSection: View {
                     SequenceInspectorStyle.row("Heard at", String(format: "%.1f dB (Match Loudness)", g), color: .accentColor)
                 }
             } else {
-                Text(document.isMissing(entry) ? "The file is missing." : "Measuring...")
+                Text(document.isMissing(entry) ? "The file is missing." : "Measuring…")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.tapeSecondary)
             }
@@ -203,10 +203,10 @@ private struct TrackSection: View {
                     .lineLimit(3)
                     .textSelection(.enabled)
                 HStack {
-                    Button(document.isPremasterMissing(entry) ? "Locate..." : "Replace...") {
+                    Button(document.isPremasterMissing(entry) ? "Locate…" : "Replace…") {
                         NSApp.sendAction(#selector(MainWindowController.setSequencePremaster(_:)), to: nil, from: nil)
                     }
-                    Button("Align...") {
+                    Button("Align…") {
                         NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
                     }
                     .disabled(document.isPremasterMissing(entry))
@@ -217,7 +217,7 @@ private struct TrackSection: View {
                 Text("None. Drop a file onto the row, or choose one; Tape finds where it lines up with the master.")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.tapeSecondary)
-                Button("Set Pre-master...") {
+                Button("Set Pre-master…") {
                     NSApp.sendAction(#selector(MainWindowController.setSequencePremaster(_:)), to: nil, from: nil)
                 }
                 .controlSize(.small)
@@ -233,7 +233,7 @@ private struct TrackSection: View {
             Label("Pre-master missing. Locate it, or replace it.", systemImage: "xmark.octagon.fill")
                 .font(.system(size: 11)).foregroundStyle(.red)
         case .aligning:
-            Text("Finding where it lines up with the master...").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
+            Text("Finding where it lines up with the master…").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
         case .notAligned:
             Label("Not aligned: no clear match with the master. The row plays its master.", systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 11)).foregroundStyle(.orange)
@@ -244,7 +244,7 @@ private struct TrackSection: View {
                 SequenceInspectorStyle.row("Offset", String(format: "%+.4f s (by hand)", offset))
                 HStack {
                     Button("Confirm") { document.confirmAlignment([entry.id]) }
-                    Button("Align...") {
+                    Button("Align…") {
                         NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
                     }
                 }
@@ -259,7 +259,7 @@ private struct TrackSection: View {
                 SequenceInspectorStyle.row("Or", String(format: "%+.4f s", other))
                 HStack {
                     Button("Confirm") { document.confirmAlignment([entry.id]) }
-                    Button("Align...") {
+                    Button("Align…") {
                         NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
                     }
                 }
@@ -289,7 +289,7 @@ private struct TrackSection: View {
                 .controlSize(.small)
             }
         case .checking?:
-            Text("Checking against the master...").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
+            Text("Checking against the master…").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
         case .failed?:
             Label("Could not check against the master.", systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 11)).foregroundStyle(.orange)

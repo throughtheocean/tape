@@ -92,7 +92,7 @@ struct ExportSheet: View {
                     if session.isExporting { session.cancel() } else { close() }
                 }
                 .keyboardShortcut(.cancelAction)
-                Button(session.scope.writesFolder ? "Export to Folder..." : "Export...") { export() }
+                Button(session.scope.writesFolder ? "Export to Folder…" : "Export…") { export() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(session.problem != nil || session.isExporting)
             }

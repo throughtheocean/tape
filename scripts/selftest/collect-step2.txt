@@ -1,0 +1,130 @@
+# Save Self-contained Copy, step 2: the 12-track album with masters and pre-masters, and a timeline with two files of
+# the same name from different folders.
+# Media: python3 scripts/selftest/make-premaster-album.py /tmp/tape-collect/Album; the run writes the two takes.
+# Done when the sheet says the count and size first and a disk without room is refused before the start, every file in
+# the copy has the checksum, size and dates of its original, both take.wav arrive, the open project's project.json is
+# the same before and after, the copy opens with the originals renamed away and nothing missing, offsets and
+# confirmations as in the original, its Export Pre-master writes the same audio files with the place in the project and
+# the original in reference.txt, and Cancel in the middle leaves nothing at the destination. The copy's files count as
+# copies of their originals while those are there, also renamed on this Mac (the bookmark follows them).
+wait 1
+shell rm -rf /tmp/tape-collect/Takes /tmp/tape-collect/Copies /tmp/tape-collect/Away /tmp/tape-collect/Big
+shell mkdir -p /tmp/tape-collect/Takes/A /tmp/tape-collect/Takes/B /tmp/tape-collect/Copies
+sequence testfile write /tmp/tape-collect/Takes/A/take.wav 4
+sequence testfile write /tmp/tape-collect/Takes/B/take.wav 3
+import /tmp/tape-collect/Takes/A/take.wav /tmp/tape-collect/Takes/B/take.wav
+wait 2
+key cmd+shift+r
+sequence drop end "/tmp/tape-collect/Album/masters/01 Night Drive - Master.wav" "/tmp/tape-collect/Album/masters/02 Halo master v3.wav" "/tmp/tape-collect/Album/masters/03 Paper Moon_MST.wav" "/tmp/tape-collect/Album/masters/04 Saltwater - Master 2025-11-02.wav" "/tmp/tape-collect/Album/masters/05 Glass House (Master).wav" "/tmp/tape-collect/Album/masters/06 Undertow - Master.wav" "/tmp/tape-collect/Album/masters/07 Fever Dream master.wav" "/tmp/tape-collect/Album/masters/08 Lantern - Master.wav" "/tmp/tape-collect/Album/masters/09 Mastermind - Master.wav" "/tmp/tape-collect/Album/masters/10 Low Tide_master_final.wav" "/tmp/tape-collect/Album/masters/11 Northern Line - Master.wav" "/tmp/tape-collect/Album/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-collect/Album/premasters
+sequence addpre ok
+sequence aligned /tmp/tape-collect/Album/truth.json
+
+# A trim and a fade on row 2, an offset set by hand on row 5.
+sequence click 2
+key f
+sequence handle 2 trimStart 30
+sequence align 5 open
+sequence align 5 nudge 1
+sequence align 5 ok
+sequence aligned
+sequence state /tmp/tape-collect/state-original.txt
+sequence premaster /tmp/tape-collect/export-original tracks
+marker /tmp/tape-collect/original.txt
+wait 2
+shell python3 scripts/selftest/locate_files.py sum @/tmp/tape-collect/original.txt /tmp/tape-collect/original-sum.txt
+
+# A disk without room for 400 MB: said before the start, nothing copied.
+shell hdiutil create -size 40m -fs HFS+ -volname TapeSmall -ov /tmp/tape-collect/small.dmg
+shell hdiutil attach -nobrowse -mountpoint /tmp/tape-collect/small /tmp/tape-collect/small.dmg
+selfcontained /tmp/tape-collect/small/Album.tape
+shell python3 scripts/selftest/locate_files.py ls /tmp/tape-collect/small
+shell hdiutil detach /tmp/tape-collect/small
+
+# The copy: count and size first, then every file checked. The open project stays as it was.
+selfcontained /tmp/tape-collect/Copies/Album.tape
+shell python3 scripts/selftest/locate_files.py sum @/tmp/tape-collect/original.txt /tmp/tape-collect/original-sum.txt
+shell python3 scripts/selftest/locate_files.py ls /tmp/tape-collect/Copies/Album.tape
+shell python3 scripts/selftest/locate_files.py collectcheck /tmp/tape-collect/Copies/Album.tape @/tmp/tape-collect/original.txt
+
+# The originals renamed away; Open Copy: nothing missing, no question, the same rows and checks.
+shell mkdir -p /tmp/tape-collect/Away
+shell mv /tmp/tape-collect/Album /tmp/tape-collect/Away/Album
+shell mv /tmp/tape-collect/Takes /tmp/tape-collect/Away/Takes
+alertbutton Open Copy
+wait 2
+marker /tmp/tape-collect/front.txt
+shell cat /tmp/tape-collect/front.txt
+alert
+missing
+sequence aligned
+sequence state /tmp/tape-collect/state-copy.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-collect/state-original.txt /tmp/tape-collect/state-copy.txt
+sequence status
+ownaudio
+
+# Export Pre-master from the copy: the same audio files; reference.txt names the place inside and the original.
+sequence premaster /tmp/tape-collect/export-copy tracks
+shell python3 scripts/selftest/locate_files.py cmpwav /tmp/tape-collect/export-original /tmp/tape-collect/export-copy
+shell /bin/sh -c "grep -rh -A2 'Paper Moon_MST.wav' /tmp/tape-collect/export-copy --include=*reference*.txt | head -8"
+
+# The copy itself moves: closed, copied to a folder on another volume (an APFS disk image), its old place removed, the
+# originals still away. Opened there: no question, nothing missing, the same rows, no File changed or Confirm, the
+# same export.
+closewindow
+alert
+shell hdiutil create -size 700m -fs APFS -volname TapeMoved -ov /tmp/tape-collect/moved.dmg
+shell hdiutil attach -nobrowse -mountpoint /tmp/tape-collect/moved /tmp/tape-collect/moved.dmg
+shell mkdir -p /tmp/tape-collect/moved/Elsewhere
+shell ditto /tmp/tape-collect/Copies/Album.tape /tmp/tape-collect/moved/Elsewhere/Album.tape
+shell rm -rf /tmp/tape-collect/Copies/Album.tape
+openpackage /tmp/tape-collect/moved/Elsewhere/Album.tape
+wait 2
+marker /tmp/tape-collect/front.txt
+shell cat /tmp/tape-collect/front.txt
+alert
+missing
+sequence aligned
+sequence state /tmp/tape-collect/state-moved.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-collect/state-original.txt /tmp/tape-collect/state-moved.txt
+sequence status
+sequence premaster /tmp/tape-collect/export-moved tracks
+shell python3 scripts/selftest/locate_files.py cmpwav /tmp/tape-collect/export-original /tmp/tape-collect/export-moved
+
+# Once more to an exFAT disk (a USB stick), which keeps dates only to about 2 seconds: the same files with rounded
+# dates are taken as the same, with the dates the disk shows.
+closewindow
+alert
+shell hdiutil create -size 700m -fs ExFAT -volname TapeStick -ov /tmp/tape-collect/stick.dmg
+shell hdiutil attach -nobrowse -mountpoint /tmp/tape-collect/stick /tmp/tape-collect/stick.dmg
+shell ditto /tmp/tape-collect/moved/Elsewhere/Album.tape /tmp/tape-collect/stick/Album.tape
+shell hdiutil detach /tmp/tape-collect/moved
+openpackage /tmp/tape-collect/stick/Album.tape
+wait 2
+marker /tmp/tape-collect/front.txt
+shell cat /tmp/tape-collect/front.txt
+alert
+missing
+sequence aligned
+sequence state /tmp/tape-collect/state-stick.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-collect/state-original.txt /tmp/tape-collect/state-stick.txt
+sequence status
+sequence premaster /tmp/tape-collect/export-stick tracks
+shell python3 scripts/selftest/locate_files.py cmpwav /tmp/tape-collect/export-original /tmp/tape-collect/export-stick
+closewindow
+alert
+wait 2
+shell hdiutil detach -force /tmp/tape-collect/stick
+
+# Cancel in the middle (a project with one big file, so there is a middle): nothing at the destination.
+shell mv /tmp/tape-collect/Away/Album /tmp/tape-collect/Album
+ownaudio
+shell python3 scripts/selftest/locate_files.py bigwav /tmp/tape-collect/Big/big.wav 1500
+new
+import /tmp/tape-collect/Big/big.wav
+wait 3
+selfcontained /tmp/tape-collect/Copies/Big.tape cancel /tmp/tape-collect-progress.png
+shell python3 scripts/selftest/locate_files.py ls /tmp/tape-collect/Copies
+shell rm -rf /tmp/tape-collect/Big

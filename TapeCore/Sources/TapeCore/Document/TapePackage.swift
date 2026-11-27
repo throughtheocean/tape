@@ -97,13 +97,17 @@ public struct TapePackage: Sendable, Equatable {
         }
     }
 
+    /// Where a bookmark leads now. A volume that is not mounted (a server share, a disk) stays unmounted and nothing is
+    /// asked: no connect or login dialog, no wait for a server. The file is then missing.
     public static func resolveBookmark(_ data: Data) -> URL? {
         var stale = false
-        if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
+        let quiet: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
+        if let url = try? URL(resolvingBookmarkData: data, options: quiet.union(.withSecurityScope), relativeTo: nil,
+                              bookmarkDataIsStale: &stale) {
             _ = url.startAccessingSecurityScopedResource()
             return url
         }
-        return try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
+        return try? URL(resolvingBookmarkData: data, options: quiet, relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
     /// Security scoped bookmark when the process allows it, a plain bookmark otherwise.

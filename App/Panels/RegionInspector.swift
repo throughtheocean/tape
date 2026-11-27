@@ -24,6 +24,16 @@ struct RegionInspector: View {
                     .onSubmit(commitName)
                     .onChange(of: nameFocused) { _, focused in if !focused { commitName() } }
                 row("Source", first.isGap ? "Gap" : editor.project.source(first.sourceId)?.name ?? "Missing")
+                if let source = editor.project.source(first.sourceId), editor.document.isSourceMissing(source) {
+                    HStack {
+                        Text("File not found").foregroundStyle(Color.tapeSecondary)
+                        Spacer()
+                        Button("Locate…") {
+                            NSApp.sendAction(#selector(MainWindowController.locateRegionSource(_:)), to: nil, from: nil)
+                        }
+                    }
+                    .font(.system(size: 12))
+                }
                 row("Position", format.string(first.position))
                 row("Length", format.string(first.length))
                 if editor.project.track(first.trackId)?.magnetic == false { connection }
@@ -63,7 +73,7 @@ struct RegionInspector: View {
         return HStack {
             Text("Connected").foregroundStyle(Color.tapeSecondary)
             Spacer()
-            Menu(anchor?.name ?? "Connect to...") {
+            Menu(anchor?.name ?? "Connect to…") {
                 ForEach(anchors.prefix(20)) { r in
                     Button("\(editor.project.track(r.trackId)?.name ?? ""): \(r.name) at \(format.string(r.position))") {
                         editor.connect(first.id, to: r.id)

@@ -15,6 +15,14 @@ public struct SequenceFile: Codable, Equatable, Hashable, Sendable {
     /// Bits per sample of the stored audio; 0 for formats without one (MP3, AAC).
     public var bitDepth: Int
     public var isFloat: Bool
+    /// Where the file is from the folder the `.tape` package is in, when it is in that folder or below; written at
+    /// save and tried first at open, so a moved or copied album folder still finds it. Optional, so no format change.
+    public var relativePath: String?
+    /// In a self-contained copy: where the file is inside the package (`files/…`), tried first at open, so the copy
+    /// can be moved or renamed. Optional, as `relativePath`.
+    public var inPackage: String?
+    /// In a self-contained copy: `consolidated`, with the original's path, bookmark, size and date when it was copied.
+    public var origin: SourceRef.Origin?
 
     public init(path: String, bookmark: Data?, size: Int64, modified: Date, sampleRate: Double, channelCount: Int,
                 frameCount: Int64, bitDepth: Int, isFloat: Bool) {

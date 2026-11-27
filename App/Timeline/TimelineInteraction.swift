@@ -103,9 +103,14 @@ extension TimelineMetalView {
         }
         if !editor.selection.contains(region.id) { editor.selection = [region.id] }
         let menu = NSMenu()
-        let item = NSMenuItem(title: "Export Region...", action: #selector(MainWindowController.exportRegion(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: "Export Region…", action: #selector(MainWindowController.exportRegion(_:)), keyEquivalent: "")
         item.representedObject = region.id
         menu.addItem(item)
+        if editor.project.source(region.sourceId).map(editor.document.isSourceMissing) == true {
+            let locate = NSMenuItem(title: "Locate…", action: #selector(MainWindowController.locateRegionSource(_:)), keyEquivalent: "")
+            locate.representedObject = region.id
+            menu.addItem(locate)
+        }
         return menu
     }
 

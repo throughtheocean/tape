@@ -10,7 +10,7 @@ testrecording /tmp/tape-m6-a.wav
 testrecording /tmp/tape-m6-a.wav
 key cmd+z
 mouse click f100000 wave
-menu Remove DC Offset...
+menu Remove DC Offset…
 wait 0.5
 sheet return
 waitApply

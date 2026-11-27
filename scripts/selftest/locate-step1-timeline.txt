@@ -1,0 +1,65 @@
+# Locate Missing Files, step 1: two timeline regions whose files moved, and a project kept next to its audio.
+# Media: made by the run in /tmp/tape-locate-tl (two test files, a master and its folder).
+# Done when the two offline regions offer Locate… in the context menu and the inspector, one Locate finds both, undo
+# makes both offline again, and a project folder moved with its audio opens with nothing missing and no question.
+wait 1
+shell rm -rf /tmp/tape-locate-tl
+shell mkdir -p /tmp/tape-locate-tl/Session/Audio /tmp/tape-locate-tl/Session/Masters
+sequence testfile write /tmp/tape-locate-tl/Session/Audio/one.wav 4
+sequence testfile write /tmp/tape-locate-tl/Session/Audio/two.wav 3
+sequence testfile write /tmp/tape-locate-tl/Session/Masters/master.wav 2
+import /tmp/tape-locate-tl/Session/Audio/one.wav /tmp/tape-locate-tl/Session/Audio/two.wav
+wait 2
+key cmd+shift+r
+sequence drop end /tmp/tape-locate-tl/Session/Masters/master.wav
+sequence waitloaded
+key cmd+shift+r
+missing
+
+# Moved as on another Mac: both regions offline, the question says 2.
+shell python3 scripts/selftest/locate_files.py move /tmp/tape-locate-tl/Session /tmp/tape-locate-tl/Elsewhere/Session
+sequence reopen
+wait 2
+alert
+alertkey escape
+missing
+fit
+mouse click f24000 wave
+mouse menu f24000 wave
+button sidebar
+wait 1
+snapshot /tmp/tape-locate-timeline.png
+
+# One Locate on the first region finds both; undo makes both offline again in one step; redo links both.
+locatehand source 1 /tmp/tape-locate-tl/Elsewhere/Session/Audio/one.wav
+alertkey return
+wait 2
+missing
+mouse menu f24000 wave
+key cmd+z
+wait 2
+missing
+key cmd+shift+z
+wait 2
+missing
+
+# A file that is not the one (another length) is refused for a timeline region.
+key cmd+z
+wait 1
+locatehand source 1 /tmp/tape-locate-tl/Elsewhere/Session/Audio/two.wav
+alertkey return
+missing
+key cmd+shift+z
+wait 1
+
+# The project kept in the folder with its audio stores places relative to it: the folder moved opens with nothing
+# missing and nothing asked.
+moveproject /tmp/tape-locate-tl/Elsewhere/Session/Session.tape
+shell python3 scripts/selftest/locate_files.py grep relativePath /tmp/tape-locate-tl/Elsewhere/Session/Session.tape/project.json
+closewindow
+new
+shell python3 scripts/selftest/locate_files.py move /tmp/tape-locate-tl/Elsewhere/Session "/tmp/tape-locate-tl/Copied Album/Session"
+openpackage "/tmp/tape-locate-tl/Copied Album/Session/Session.tape"
+wait 2
+alert
+missing

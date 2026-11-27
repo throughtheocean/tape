@@ -1,0 +1,97 @@
+# Locate Missing Files, step 1: an album whose masters and pre-masters moved.
+# Media: python3 scripts/selftest/make-premaster-album.py /tmp/tape-locate/Album (twelve masters in masters/, their
+# pre-masters in premasters/). The run moves the folder to /tmp/tape-locate/Moved/Album and removes the original, as on
+# another Mac where no bookmark finds the files; one pre-master (row 3) gets a new date on the way.
+# Done when the question says 24, one Locate by hand and one folder both find all 24, offsets, trims, fades and the
+# offset set by hand stay, only row 3's pre-master is linked as a changed file (and found again by itself), Export
+# Pre-master writes the same bytes, undo makes all 24 missing again in one step, a file of another size is left alone
+# and listed, a master replaced by another bounce of the same length is linked as changed and keeps no confirmation,
+# and Cancel in a search links nothing.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-locate/Album/masters/01 Night Drive - Master.wav" "/tmp/tape-locate/Album/masters/02 Halo master v3.wav" "/tmp/tape-locate/Album/masters/03 Paper Moon_MST.wav" "/tmp/tape-locate/Album/masters/04 Saltwater - Master 2025-11-02.wav" "/tmp/tape-locate/Album/masters/05 Glass House (Master).wav" "/tmp/tape-locate/Album/masters/06 Undertow - Master.wav" "/tmp/tape-locate/Album/masters/07 Fever Dream master.wav" "/tmp/tape-locate/Album/masters/08 Lantern - Master.wav" "/tmp/tape-locate/Album/masters/09 Mastermind - Master.wav" "/tmp/tape-locate/Album/masters/10 Low Tide_master_final.wav" "/tmp/tape-locate/Album/masters/11 Northern Line - Master.wav" "/tmp/tape-locate/Album/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-locate/Album/premasters
+sequence addpre ok
+sequence aligned /tmp/tape-locate/Album/truth.json
+
+# A trim and a fade on row 2, an offset set by hand on row 5.
+sequence click 2
+key f
+sequence handle 2 trimStart 30
+sequence align 5 open
+sequence align 5 nudge 1
+sequence align 5 ok
+sequence aligned
+sequence state /tmp/tape-locate/state-before.txt
+sequence premaster /tmp/tape-locate/export-before tracks
+
+# The album folder moves; row 3's pre-master gets a new date on the way (the same bytes). Opened again, the project
+# asks once.
+shell python3 scripts/selftest/locate_files.py move /tmp/tape-locate/Album /tmp/tape-locate/Moved/Album
+shell python3 scripts/selftest/locate_files.py touch "/tmp/tape-locate/Moved/Album/premasters/03 Paper Moon_pre_master.wav"
+sequence reopen
+wait 1
+alert /tmp/tape-locate-question.png
+missing
+
+# Later (Escape) leaves everything as it is; the menu item still works.
+alertkey escape
+alert
+missing
+
+# One Locate by hand (row 1's master) finds the other 23; row 3's pre-master is linked as changed. The state differs
+# in that row only.
+locatehand master 1 "/tmp/tape-locate/Moved/Album/masters/01 Night Drive - Master.wav"
+alertkey return
+missing
+sequence aligned
+sequence state /tmp/tape-locate/state-hand.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-locate/state-before.txt /tmp/tape-locate/state-hand.txt
+
+# Undo puts all 24 back to missing in one step.
+key cmd+z
+missing
+
+# Choose Folder… with the parent folder finds all 24.
+locatefolder /tmp/tape-locate/Moved
+alertkey return
+missing
+sequence aligned
+sequence state /tmp/tape-locate/state-folder.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-locate/state-before.txt /tmp/tape-locate/state-folder.txt
+sequence premaster /tmp/tape-locate/export-after tracks
+shell python3 scripts/selftest/locate_files.py cmpwav /tmp/tape-locate/export-before /tmp/tape-locate/export-after
+
+# Kept through reopening: nothing missing, no question.
+sequence reopen
+wait 1
+alert
+missing
+
+# Moved once more; master 07 replaced by a file of the same name and another size, master 05 (offset set by hand) by
+# another bounce of the same length with a new date. Return on the question opens the folder panel.
+shell python3 scripts/selftest/locate_files.py move /tmp/tape-locate/Moved/Album /tmp/tape-locate/Moved2/Album
+shell python3 scripts/selftest/locate_files.py resize "/tmp/tape-locate/Moved2/Album/masters/07 Fever Dream master.wav"
+shell python3 scripts/selftest/locate_files.py rebounce "/tmp/tape-locate/Moved2/Album/masters/05 Glass House (Master).wav"
+shell python3 scripts/selftest/locate_files.py filler /tmp/tape-locate/Moved2/filler 40000
+sequence reopen
+wait 1
+alert
+alertkey return
+savepanel cancel
+
+# Cancel in the middle of the search links nothing.
+locatefolder /tmp/tape-locate/Moved2 cancel /tmp/tape-locate-progress.png
+missing
+
+# The search: 23 found, 07 left alone for its size, 05 linked as changed: File changed, and its offset set by hand
+# is kept but wants a check, as for any changed file.
+locatefolder /tmp/tape-locate/Moved2
+alertkey return
+missing
+sequence aligned
+sequence state /tmp/tape-locate/state-rebounce.txt
+shell python3 scripts/selftest/locate_files.py diff /tmp/tape-locate/state-folder.txt /tmp/tape-locate/state-rebounce.txt
+sequence status

@@ -8,7 +8,7 @@ import TapeCore
 final class TapeDocument: ObservableObject {
     private(set) var package: TapePackage
     @Published private(set) var project: Project {
-        didSet { if exportedWhole, project.timeline != oldValue.timeline { exportedWhole = false } }
+        didSet { if exportedWhole, project.timelineWithoutPlaces != oldValue.timelineWithoutPlaces { exportedWhole = false } }
     }
     @Published private(set) var revision = 0
     @Published private(set) var loaded: [UUID: LoadedSource] = [:]
@@ -31,11 +31,80 @@ final class TapeDocument: ObservableObject {
         let (file, newer) = try package.open()
         self.package = package
         self.newer = newer
-        project = file.document
-        exportedProject = file.document
-        earlierSources = Set(file.document.sources)
+        let (document, followed) = Self.followingRelativePaths(file.document, package: package.url)
+        project = document
+        exportedProject = document
+        earlierSources = Set(document.sources)
         view = file.view
+        if project.sequence != nil { checkSequenceFiles() }
+        if followed { scheduleSave() }
         loadMissingSources()
+    }
+
+    /// Files in the folder the package is in or below are looked for at their place from there first, so a moved
+    /// or copied album folder opens with everything found. Only the same file is taken: a source of the same length,
+    /// rate and channels, a sequence file of the same size. Not an edit.
+    private static func followingRelativePaths(_ project: Project, package: URL) -> (Project, Bool) {
+        let base = package.deletingLastPathComponent()
+        var p = project, followed = false
+        func there(_ path: String, _ relative: String?, _ identity: FileLocator.Identity) -> URL? {
+            guard let relative else { return nil }
+            let url = base.appendingPathComponent(relative)
+            guard url.standardizedFileURL.path != URL(fileURLWithPath: path).standardizedFileURL.path,
+                  FileManager.default.fileExists(atPath: url.path), identity.matches(url) else { return nil }
+            return url
+        }
+        for (i, s) in p.sources.enumerated() {
+            guard case let .external(path, _) = s.location,
+                  let url = there(path, s.relativePath, .audio(frames: s.frameCount, sampleRate: s.sampleRate, channels: s.channelCount))
+            else { continue }
+            p.sources[i].location = .external(path: url.path, bookmark: TapePackage.bookmark(for: url))
+            followed = true
+        }
+        guard var s = p.sequence else { return (p, followed) }
+        // A file in a self-contained copy is where the copy is now, whatever path was saved. A disk that keeps dates
+        // only to the second or two (exFAT, FAT, HFS+) rounds them when the copy is written or moved there: the same
+        // size and a date within the tolerance is the same file, taken with the date the disk shows.
+        func inside(_ f: SequenceFile, _ id: UUID, _ version: SequenceVersion) {
+            guard let place = f.inPackage else { return }
+            let url = package.appendingPathComponent(place)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            let moved = url.standardizedFileURL.path != URL(fileURLWithPath: f.path).standardizedFileURL.path
+            var now = f
+            if let disk = try? FileStamp(url: url), disk.size == f.size, !disk.matches(f.stamp),
+               abs(disk.modified.timeIntervalSince(f.modified)) <= FileLocator.dateTolerance, let read = try? SequenceFile.read(url) {
+                SequenceOperations.relocate(&s, id: id, version: version, to: read, as: .same)
+                now = (version == .master ? s.entry(id)?.file : s.entry(id)?.premaster?.file) ?? read
+                now.inPackage = f.inPackage
+                now.origin = f.origin
+            } else if !moved {
+                return
+            }
+            now.path = url.path
+            now.bookmark = nil
+            s.updateEntry(id) { e in
+                if version == .master { e.file = now } else { e.premaster?.file = now }
+            }
+            followed = true
+        }
+        for e in s.entries {
+            inside(e.file, e.id, .master)
+            if let pre = e.premaster?.file { inside(pre, e.id, .premaster) }
+        }
+        for e in s.entries {
+            if let url = there(e.file.path, e.file.relativePath, .file(size: e.file.size, modified: e.file.modified)),
+               let f = try? SequenceFile.read(url) {
+                SequenceOperations.relocate(&s, id: e.id, version: .master, to: f, as: .of(url, for: e.file))
+                followed = true
+            }
+            if let pre = e.premaster?.file, let url = there(pre.path, pre.relativePath, .file(size: pre.size, modified: pre.modified)),
+               let f = try? SequenceFile.read(url) {
+                SequenceOperations.relocate(&s, id: e.id, version: .premaster, to: f, as: .of(url, for: pre))
+                followed = true
+            }
+        }
+        p.sequence = s
+        return (p, followed)
     }
 
     // MARK: Untitled documents
@@ -84,7 +153,7 @@ final class TapeDocument: ObservableObject {
 
     /// The timeline changed since it was opened or its mix last exported. The sequence has its own export and does
     /// not count.
-    var hasUnexportedChanges: Bool { project.timeline != exportedProject.timeline }
+    var hasUnexportedChanges: Bool { project.timelineWithoutPlaces != exportedProject.timelineWithoutPlaces }
 
     /// A Mix export of the whole timeline finished in this run, the timeline has not changed since, and the file
     /// is not a reduced copy of audio that exists only here. Not kept: after a restart Tape asks again.
@@ -132,19 +201,40 @@ final class TapeDocument: ObservableObject {
     /// Closing loses nothing: an untouched file from disk, or a timeline exported whole and unchanged since.
     var nothingToLose: Bool { playsAsOneFile && (isUntouchedFile || exportedWhole) }
 
-    /// The audio files in the package's own `sources/` (recordings, processed and consolidated audio): what deleting
-    /// the package deletes. Files referenced from elsewhere on disk are never in it.
+    /// The audio files in the package's own `sources/` (recordings, processed and consolidated audio) and, in a
+    /// self-contained copy, `files/`: what deleting the package deletes. Files referenced from elsewhere on disk are
+    /// never in it.
     var ownAudioFiles: [URL] {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: package.sourcesURL.path)) ?? []
-        return files.filter { !$0.hasPrefix(".") }.sorted().map { package.sourcesURL.appendingPathComponent($0) }
+        let own = files.filter { !$0.hasPrefix(".") }.sorted().map { package.sourcesURL.appendingPathComponent($0) }
+        let copied = package.url.appendingPathComponent(SelfContainedCopy.filesFolder)
+        guard let walk = FileManager.default.enumerator(at: copied, includingPropertiesForKeys: [.isRegularFileKey],
+                                                        options: [.skipsHiddenFiles]) else { return own }
+        let inFiles = walk.compactMap { $0 as? URL }
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .sorted { $0.path < $1.path }
+        return own + inFiles
     }
 
-    /// What the package's own audio is, for the question on closing an untitled document.
+    /// What the package's own audio is, for the question on closing an untitled document. A file in `files/` goes
+    /// by the name its source has (`../files/…`); a sequence file there by its place and origin.
     var ownAudio: OwnAudio {
-        let files = ownAudioFiles.map(\.lastPathComponent)
+        let base = package.url.standardizedFileURL.path + "/"
+        let files = ownAudioFiles.map { url -> String in
+            let path = url.standardizedFileURL.path
+            return url.deletingLastPathComponent().standardizedFileURL == package.sourcesURL.standardizedFileURL
+                ? url.lastPathComponent : "../" + path.dropFirst(base.count)
+        }
         guard !files.isEmpty else { return OwnAudio() }
-        return OwnAudio(files: files, sources: project.sources, earlier: Array(earlierSources),
-                        played: Set(project.regions.map(\.sourceId))) { path, bookmark in
+        var sources = project.sources, played = Set(project.regions.map(\.sourceId))
+        for f in project.sequence?.entries.flatMap({ [$0.file] + ($0.premaster.map { [$0.file] } ?? []) }) ?? [] {
+            guard let inside = f.inPackage else { continue }
+            let ref = SourceRef(name: f.fileName, location: .package(fileName: "../" + inside), sampleRate: f.sampleRate,
+                                channelCount: f.channelCount, frameCount: f.frameCount, origin: f.origin)
+            sources.append(ref)
+            played.insert(ref.id)
+        }
+        return OwnAudio(files: files, sources: sources, earlier: Array(earlierSources), played: played) { path, bookmark in
             if let facts = SourceRef.FileFacts(url: URL(fileURLWithPath: path)) { return facts }
             guard let bookmark, let url = TapePackage.resolveBookmark(bookmark) else { return nil }
             return SourceRef.FileFacts(url: url)
@@ -170,7 +260,7 @@ final class TapeDocument: ObservableObject {
 
     /// Moves the package to a user chosen location.
     func move(to url: URL) throws {
-        saveNow()
+        flushSaves()
         let fm = FileManager.default
         if fm.fileExists(atPath: url.path) { try fm.trashItem(at: url, resultingItemURL: nil) }
         try fm.moveItem(at: package.url, to: url)
@@ -254,8 +344,18 @@ final class TapeDocument: ObservableObject {
             MainActor.assumeIsolated { doc.replaceProject(previous, actionName: actionName) }
         }
         undoManager.setActionName(actionName)
+        // A source located elsewhere (or back, by undo) is read again from where it is now.
+        for s in next.sources where previous.source(s.id).map({ $0.location != s.location }) ?? false {
+            loaded[s.id] = nil
+            failures[s.id] = nil
+        }
         changed()
+        if Self.sequenceFiles(previous) != Self.sequenceFiles(next) { checkSequenceFiles() }
         loadMissingSources()
+    }
+
+    private static func sequenceFiles(_ p: Project) -> [String] {
+        p.sequence?.entries.flatMap { [$0.file.path, $0.premaster?.file.path ?? ""] } ?? []
     }
 
     private func changed() {
@@ -271,7 +371,7 @@ final class TapeDocument: ObservableObject {
 
     func saveNow() {
         guard newer == nil, !isTrashed else { return }
-        let file = ProjectFile(document: project, view: view)
+        let file = ProjectFile(document: project.withRelativePaths(under: package.url.deletingLastPathComponent()), view: view)
         let package = package
         Self.ioQueue.async { [weak self] in
             do {
@@ -612,7 +712,7 @@ final class TapeDocument: ObservableObject {
                 NSLog("Tape peaks for \(source.ref.name): \(String(format: "%.2f", t)) s")
             }
         case let .failure(error):
-            failures[id] = error.localizedDescription
+            failures[id] = project.source(id).map(isSourceMissing) == true ? "file not found" : error.localizedDescription
         }
         revision += 1
     }

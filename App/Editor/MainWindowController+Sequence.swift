@@ -145,6 +145,7 @@ extension MainWindowController {
         if let known, missing {
             panel.prompt = "Locate"
             panel.message = "Where is \"\(known.fileName)\" now? It is the \(what) of \"\(entry.title)\"."
+                + (tapeDocument.missingFileCount > 1 ? " Tape then looks for the other missing files next to it." : "")
         } else if known == nil {
             panel.prompt = "Set Pre-master"
             panel.message = "Choose the pre-master of \"\(entry.title)\". Tape finds where it lines up with the master."
@@ -158,6 +159,8 @@ extension MainWindowController {
                 guard let self, response == .OK, let url = panel.url else { return }
                 if known == nil {
                     self.editor.setPremaster(id, url: url)
+                } else if missing, self.locateByHand(version == .master ? .master(id) : .premaster(id), at: url) {
+                    return
                 } else {
                     self.editor.replaceSequenceFile(id, with: url, actionName: missing ? "Locate" : "Replace File", version: version)
                 }

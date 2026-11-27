@@ -59,7 +59,7 @@ mouse click f340000 wave:2
 mouse down f24000 wave:2 shift
 mouse drag f120000 wave:2 shift
 mouse up f120000 wave:2 shift
-menu Gain...
+menu Gain…
 wait 0.5
 log process sheet on track 2: one target
 processscope all

@@ -514,10 +514,12 @@ extension PremasterPlan {
                      "Gaps in track files: \(options.gapMode.title.lowercased())", ""]
         func describe(_ f: SequenceFile, _ label: String, indent: String) -> [String] {
             let stamp = (try? FileStamp(url: f.resolvedURL())) ?? f.stamp
-            return ["\(indent)\(label)\(f.path)",
-                    "\(indent)Size:        \(stamp.size) bytes",
-                    "\(indent)Modified:    \(df.string(from: stamp.modified))",
-                    "\(indent)Format:      \(SequenceChecks.fullFormatText(f))"]
+            var place = ["\(indent)\(label)\(f.path)"]
+            if let inside = f.inPackage { place.append("\(indent)In project:  \(inside)") }
+            if case let .consolidated(path, _, _, _)? = f.origin { place.append("\(indent)Original:    \(path)") }
+            return place + ["\(indent)Size:        \(stamp.size) bytes",
+                            "\(indent)Modified:    \(df.string(from: stamp.modified))",
+                            "\(indent)Format:      \(SequenceChecks.fullFormatText(f))"]
         }
         func source(_ t: PremasterTrack, indent: String) -> [String] {
             let rate = t.rate

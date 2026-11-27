@@ -2229,3 +2229,137 @@ The build number goes up with each commit, not with each build. Two builds of th
 - `plutil -p build/dd/Build/Products/Debug/Tape.app/Contents/Info.plist | grep -E 'CFBundle.*Version|"Tape'`
 - A clean clone of HEAD, stamped the same way, gave `TapeModified` 0. This tree, with these changes, gives 1.
 - Open About Tape.
+
+## Locate missing files (locate/collect, step 1)
+
+Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed. Accepted with four changes, which are in: the date rule, progress and Cancel for the folder search, "…" in every menu item, and no mounting or login for a server that is not connected (all below). Step 2 is the next section.
+
+### What works
+
+- **The question on open.** A project that opens with files not where they were asks once, as a sheet: "24 files of this project are not where they were." The count covers timeline sources, masters and pre-masters, and one file used twice counts once. The text is "Choose the folder they are in now. Tape looks in it and in its subfolders." The buttons are *Choose Folder…* (Return) and *Later* (Escape).
+- **The menu.** File › Locate Missing Files… is on only while something is missing. Every menu item of the app now uses "…" as one character, also the titles that change (Export Region…, Locate…, Clean Up Sources…), the export sheet's list (", …") and the self-test scripts.
+- **Matching.**
+  - Same name, same size, same date (within 2 seconds, since some disks round dates): the same file. Everything is carried over.
+  - Same name, same size, another date: linked as a changed file, with all the rules a changed file has today. The row says "File changed", it is aligned again (or asks to check an offset set by hand), and it keeps no confirmation. Two bounces of one track with the same length have the same size; the date tells them apart.
+  - Of several of the same size, the only one with the same date wins.
+  - Same name, another size: left alone and listed.
+  - Several fit: the one in a folder named as before wins; otherwise none, and it is listed.
+  - Timeline sources store no size in the project, so for them "the same" means the same name, length, sample rate and channel count.
+- **The report.** "Found 23 of 24.", then, in their own group, "2 files have another date and are checked again: …", then the names not found, the ones left alone for another size, and the ones left alone because more than one file fits. All of it is one undo step ("Locate Missing Files").
+- **One Locate by hand finds the rest.** On a missing row (master or pre-master), Tape then looks for every other missing file:
+  - first in the same folder;
+  - then at the old folder structure under the new place, which also covers sibling folders and folders one or two levels up.
+  - The file chosen by hand follows today's Locate rules: another size counts as a change and is checked as before. One of the same name and size with another date goes into the "another date" group.
+  - One undo step ("Locate").
+- **Timeline.**
+  - An offline region now says "Offline: file not found" instead of the CoreAudio error number.
+  - It has Locate... in its context menu, and the inspector shows "File not found" with a Locate… button.
+  - The search covers timeline sources and sequence files together.
+  - A file of another length, rate or channel count is refused for a region, with a message. It could not play the region's frames.
+- **Nothing is lost.**
+  - Trims, fades, gap, title and note stay. Offsets stay, including one set by hand.
+  - The same file (same date) keeps its alignment and confirmations. The stored fingerprints are carried over to it, so no row says "File changed" and nothing asks for Confirm. A file with another date keeps nothing of that: it is a changed file.
+  - Locating also doesn't count as an unexported change on close.
+  - Nothing is ever written to the audio files.
+- **Undo.** Undo makes every relinked file missing or offline again in one step, and redo links them again. Sources whose place changed are read again, and the sequence files are checked again.
+- **Folder search with progress and Cancel.** A sheet says "Looking for 24 missing files in “Moved2”…", a bar, the files looked at so far ("40,000 files looked at", every 200), and Cancel (Escape). Cancel links nothing and makes no undo step.
+- **A server that is not connected.** Bookmarks are now resolved with "no UI" and "no mounting". Before, resolving a bookmark to an unmounted volume mounted it: tested with a disk image, ejected, then the bookmark resolved with the old options, and the image was mounted again (0.1 s). For an SMB share that would have been a connection attempt and, without a stored password, a login dialog. Now the same test returns nothing in 0.003 s and mounts nothing. Opening a project whose files are on a share that is not connected: the window comes up at once, the files are missing, and the question "N files of this project are not where they were." comes. The same at launch for an untitled project that points there: the check is in the document's start (sequence files, sources) and now asks nothing and mounts nothing.
+- **Relative path.** For an external file in the folder of the `.tape` package or below, the save also writes its place relative to that folder (`relativePath`, optional, no new format number). At open that place is tried first. A moved or copied album folder then opens with nothing missing and nothing asked, and the new places are saved at once.
+
+### How to check
+
+By hand:
+1. Save a project into the album folder (masters and pre-masters in subfolders).
+2. Copy the whole album folder to another disk and rename the original. On the same Mac a plain move is followed by bookmarks, so nothing would be missing.
+3. Open the copy: nothing is asked.
+4. Open a project saved elsewhere that points into the renamed original: the question comes with the count. Choose the parent folder of the copy and read the report. Edit › Undo makes everything missing again.
+
+Self-tests:
+- `python3 scripts/selftest/make-premaster-album.py /tmp/tape-locate/Album`, then `scripts/selftest.sh scripts/selftest/locate-step1-album.txt 900` (about 14 minutes, mostly the two pre-master exports). It covers 12 masters and 12 pre-masters with a trim, a fade and an offset set by hand on row 5. The folder is moved with dates kept and the original removed; one pre-master gets a new date. Results:
+  - The question says 24. Later leaves the menu item on.
+  - One Locate by hand on row 1 gives "Found 24 of 24.".
+  - Undo makes 24 missing again.
+  - Choose Folder on the parent gives "Found 24 of 24.". After each locate the row state (trims, fades, gaps, titles, offsets, by-hand and confirmed flags, each row's status) is identical to before: "0 differ". No row says File changed.
+  - Export Pre-master before and after: "12 of 12 wav files identical" (byte for byte).
+  - Reopened: no question, nothing missing.
+  - Row 3's pre-master got a new date on the way: it is linked as changed ("1 file has another date and is checked again: 03 Paper Moon_pre_master.wav."). The state differs in row 3 only ("1 differ": pre-master FILE CHANGED, as any changed file shows); its offset is the same.
+  - Moved again with one master 6 bytes longer and master 05 (offset set by hand) replaced by another bounce of the same length with a new date, plus 40,000 small files. Return opens the folder panel. The search first shows its progress ("400 files looked at" on the sheet); Cancel links nothing (24 still missing, no undo step). Then the search gives "Found 23 of 24." and "2 files have another date and are checked again: 03 Paper Moon_pre_master.wav, 05 Glass House (Master).wav.", with "07 Fever Dream master.wav" listed under another size. Row 05 then says "file changed since the sequence was last played" and its offset set by hand asks to be checked: offset for these files false, no confirmation kept.
+- `scripts/selftest.sh scripts/selftest/locate-step1-timeline.txt 120`. It uses two timeline regions and a sequence master. Results:
+  - The question says 3.
+  - The context menu shows [Export Region...] [Locate...].
+  - Locate on region 1 gives "Found 3 of 3.". Undo makes 3 missing and 2 offline; redo makes 0.
+  - Another file is refused.
+  - Saved into its folder, the project has 3 `relativePath` entries. With the folder moved (dates kept, original gone), it opens with no question and 0 missing.
+  - Inspector picture: `/tmp/tape-locate-timeline.png`.
+- `cd TapeCore && swift test`: 227 tests (12 in `FileLocatorTests`, 4 in `SelfContainedCopyTests`), 0 failures. New for the changes: the same date within 2 s versus another date; of several of the same size the one with the date wins; a file with another date is linked as changed and keeps no confirmation; a search stopped by its progress finds nothing.
+
+### Calls I made
+
+- `relativePath` is a field older builds don't know. Build 40 and earlier open such a project read-only, as with `origin` earlier.
+- A project now checks its sequence files when it opens, not only when the Sequence view is shown. That is what lets the open question count masters and pre-masters.
+- `TapeDocument.move(to:)` (Save As) waited for nothing before moving the package, so the save it queued went to the old place and failed. It now waits for the save. This bug was already there; the relative-path test ran into it.
+
+- The date rule applies to masters and pre-masters. Timeline sources store no size and no date in the project, so for them "the same" stays name, length, rate and channels.
+
+### Note
+
+- Ambiguous files are only listed. Locating one by hand picks it.
+- Not fixed, and not tested: a share that is still mounted but whose server has gone away (a stale mount). Looking at a file there can block until the system gives up on the server, and the checks at open run on the main thread. A share that is not connected (the case asked about) is not affected: its path does not exist, and that answer is immediate.
+
+## Save Self-contained Copy (locate/collect, step 2)
+
+Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed.
+
+### What works
+
+- **The menu.** File › Save Self-contained Copy…, after Save As…. It is off while a sheet is open, a copy runs, the project is empty, or Tape is recording. A save panel proposes "<name> (self-contained).tape".
+- **Before it starts.** A sheet says "26 files, 450.5 MB" and that every file is copied byte for byte, with names and dates, and checked; Copy (Return) or Cancel (Escape). It refuses, and nothing starts, when:
+  - the disk lacks room ("There is not enough room on “TapeSmall”." "The copy needs 450.5 MB; 40.9 MB are free. Nothing was copied.");
+  - files are missing ("2 files of this project are missing." with their names, and Locate Missing Files… as the way out);
+  - the place is a project open in Tape, or inside one.
+- **What goes in:** every file a timeline region plays, every master and pre-master, and the package's own audio in `sources/`. External sources no region plays are left out of the copy's project. The same file used twice goes in once. The clean versions are not in Tape yet; when they come, they go in the same way.
+- **Layout** (also said in the message afterwards):
+  - `sources/`: the project's own recordings, processed and consolidated audio, as in the original.
+  - `files/`: your files, in the folders they were in below the deepest folder they all share. For the test album that is `files/Album/masters/…`, `files/Album/premasters/…`, `files/Takes/A/take.wav` and `files/Takes/B/take.wav`. Two files of the same name from different folders both fit.
+  - Peaks and caches are not copied; the copy makes them again.
+- **Exact copies.** Byte for byte, no CAF and no resampling. Each file is read back past the cache and compared by SHA-256. Modification and creation dates are set to the original's, to the nanosecond.
+- **Origin.** Every copied file gets the `consolidated` origin with the original's path, size and date. The close question then counts them as built: a copy while its original is there as it was, audio that exists nowhere else when it is not.
+- **While it runs.** A sheet with a bar, "Copying 3 of 26: <name>" and then "Checking …", and Cancel (Escape). The copy is made in a temporary folder on the destination's disk and moved into place only when every file is in and checked. Cancel or a failure removes it, so nothing is left at the destination. A package already at the destination (the save panel asked) goes to the Trash only then.
+- **Afterwards.** "“Album.tape” holds every file this project uses." with the count, size and layout, and *Open Copy* (Return), *Show in Finder*, *Done* (Escape).
+- **The open project** is not touched: its pending save is written first, then only read. Its `project.json` has the same checksum before and after.
+- **The copy** opens anywhere with nothing missing: a sequence file is looked for at its place inside the package first, wherever the copy is now. Offsets, confirmations, trims and fades are as in the original; the content ids are the same.
+- **Export from the copy** writes the same audio files. `reference.txt` adds two lines to each file:
+  ```
+      In project:  files/Album/masters/03 Paper Moon_MST.wav
+      Original:    /private/tmp/tape-collect/Album/masters/03 Paper Moon_MST.wav
+  ```
+
+### How to check
+
+By hand:
+1. Open a project with masters and pre-masters (and some timeline audio), then File › Save Self-contained Copy… onto another disk. Read the count and size, then Copy.
+2. Show in Finder; Show Package Contents shows `files/` and `sources/`.
+3. Rename your album folder, then Open Copy: nothing missing, no question, the same offsets. Export Pre-master: the same files.
+4. Try a small USB stick or disk image: the sheet says there is not enough room, and nothing is written.
+5. Start a big copy and press Cancel: nothing at the destination.
+
+Self-test: `python3 scripts/selftest/make-premaster-album.py /tmp/tape-collect/Album`, then `scripts/selftest.sh scripts/selftest/collect-step2.txt 900` (a few minutes; the script does not quit, so the run ends at the time limit). Results:
+- A 40 MB disk image: refused before the start, nothing on it, no temporary folder left.
+- The copy of the 12-track album plus two `take.wav` from `Takes/A` and `Takes/B`: "26 files, 450,5 MB"; copied; `collectcheck` gives "26 of 26 files in the copy identical to their originals in checksum, size, modified and created date". Every path in the copy's `project.json` points into the copy.
+- The open project's `project.json`: "the same as before".
+- Originals renamed away, Open Copy: no question, "missing: 0 file(s); 0 source(s) offline, 2 loaded". The row state against the original's: "12 and 12 lines, 0 differ" (offsets, set by hand, confirmations, trims, fades, status).
+- Export Pre-master from the copy against the one from the original: "12 of 12 wav files identical"; `reference.txt` has the In project and Original lines.
+- Own audio of the copy (the close question's count): "0 exist nowhere else, 26 copies with their original". That holds with the originals renamed too, since on the same Mac the bookmark follows them; with the originals deleted they would count as audio that exists nowhere else.
+- The copy itself moved: closed, copied into a folder on another volume (an APFS disk image), its old place removed, the originals still renamed away, opened there. No question, "missing: 0 file(s); 0 source(s) offline", the row state against the original's "0 differ", no row says File changed or asks for Confirm, and Export Pre-master gives "12 of 12 wav files identical" with the original's export.
+- The same once more onto an exFAT disk image (a USB stick). The first run failed here: exFAT keeps dates only to about 2 seconds, so every file came back with a rounded date, every row said "File changed", the offset set by hand on row 5 asked for Confirm, and the export was blocked. Fixed (below). Now the same results as on APFS: 0 differ, all rows clean, 12 of 12 identical.
+- Cancel at 26 % of a 1.57 GB copy: "cancelled; at the destination nothing; temporary folders left 0". The picture of the progress sheet is `/tmp/tape-collect-progress-sheet.png`.
+- `cd TapeCore && swift test`: 227 tests, 0 failures. `SelfContainedCopyTests` covers the layout with two same-name files, the copy's project (places, origins, content ids, offsets), exact bytes and dates, Cancel, and a missing file.
+
+### Calls I made
+
+- The layout is `files/` below the shared folder, rather than one folder per original folder or numbered names: it keeps your folder names, so the copy still reads like your album.
+- A timeline source in `files/` is stored as `.package(fileName: "../files/…")`. Older builds resolve that from `sources/`, so they play the copy too. A sequence file has no package location, so it got the optional `inPackage` and `origin` fields. Older builds open such a copy read-only, as with `relativePath`; they find its files only while the copy has not moved.
+- Missing files block the copy rather than making an incomplete one: a self-contained copy that lacks files would not be one.
+- Files in `files/` count as the package's own audio for the close question. Clean Up Sources still looks in `sources/` only, so it never deletes from `files/`.
+- A file inside a self-contained copy with the same size and a date within the 2 seconds of step 1 is the same file when the copy opens: Tape takes the date the disk shows and carries offsets and confirmations over, as Locate does for the same file. This covers a copy moved to, or written onto, a disk that rounds dates (exFAT, FAT, HFS+). The move onto exFAT is tested; a copy written directly onto exFAT goes through the same code but was not run as a test.
+- Not built, as agreed: updating a self-contained project when a master is bounced again.

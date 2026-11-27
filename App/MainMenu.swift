@@ -17,19 +17,21 @@ enum MainMenu {
 
         let file = submenu(main, "File")
         item(file, "New", #selector(AppDelegate.newDocument(_:)), "n")
-        item(file, "Open...", #selector(AppDelegate.openDocument(_:)), "o")
+        item(file, "Open…", #selector(AppDelegate.openDocument(_:)), "o")
         file.addItem(.separator())
-        item(file, "Import Audio...", #selector(MainWindowController.importAudio(_:)), "i")
+        item(file, "Import Audio…", #selector(MainWindowController.importAudio(_:)), "i")
         file.addItem(.separator())
-        item(file, "Export...", #selector(MainWindowController.showExport(_:)), "e")
-        item(file, "Export Each Region...", #selector(MainWindowController.showExportEachRegion(_:)), "e", [.command, .shift])
+        item(file, "Export…", #selector(MainWindowController.showExport(_:)), "e")
+        item(file, "Export Each Region…", #selector(MainWindowController.showExportEachRegion(_:)), "e", [.command, .shift])
         file.addItem(.separator())
         item(file, "Consolidate", #selector(MainWindowController.consolidate(_:)), "")
-        item(file, "Clean Up Sources...", #selector(MainWindowController.cleanUpSources(_:)), "")
+        item(file, "Clean Up Sources…", #selector(MainWindowController.cleanUpSources(_:)), "")
+        item(file, "Locate Missing Files…", #selector(MainWindowController.locateMissingFiles(_:)), "")
         file.addItem(.separator())
         item(file, "Close", #selector(NSWindow.performClose(_:)), "w")
         item(file, "Save", #selector(MainWindowController.saveDocument(_:)), "s")
-        item(file, "Save As...", #selector(MainWindowController.saveDocumentAs(_:)), "s", [.command, .shift])
+        item(file, "Save As…", #selector(MainWindowController.saveDocumentAs(_:)), "s", [.command, .shift])
+        item(file, "Save Self-contained Copy…", #selector(MainWindowController.saveSelfContainedCopy(_:)), "")
 
         let edit = submenu(main, "Edit")
         item(edit, "Undo", Selector(("undo:")), "z")
@@ -48,7 +50,7 @@ enum MainMenu {
         item(edit, "Crossfade Cuts", #selector(MainWindowController.toggleCrossfadeCuts(_:)), "")
         edit.addItem(.separator())
         item(edit, "Apply Default Fades", #selector(MainWindowController.applyDefaultFades(_:)), "f", [])
-        item(edit, "Fades...", #selector(MainWindowController.showFadeDialog(_:)), "f", [.command, .option])
+        item(edit, "Fades…", #selector(MainWindowController.showFadeDialog(_:)), "f", [.command, .option])
         edit.addItem(.separator())
         item(edit, "Nudge Left", #selector(MainWindowController.nudgeLeft(_:)), ",", [])
         item(edit, "Nudge Right", #selector(MainWindowController.nudgeRight(_:)), ".", [])
@@ -82,7 +84,7 @@ enum MainMenu {
 
         let track = submenu(main, "Track")
         item(track, "Add Track", #selector(MainWindowController.addTrack(_:)), "t")
-        item(track, "Remove Track...", #selector(MainWindowController.removeTrack(_:)), "")
+        item(track, "Remove Track…", #selector(MainWindowController.removeTrack(_:)), "")
         track.addItem(.separator())
         item(track, "Select Previous Track", #selector(MainWindowController.selectPreviousTrack(_:)), key(NSUpArrowFunctionKey), [])
         item(track, "Select Next Track", #selector(MainWindowController.selectNextTrack(_:)), key(NSDownArrowFunctionKey), [])
@@ -94,7 +96,7 @@ enum MainMenu {
 
         let process = submenu(main, "Process")
         for kind in ProcessKind.allCases {
-            let i = item(process, kind.title + "...", #selector(MainWindowController.showProcess(_:)), "")
+            let i = item(process, kind.title + "…", #selector(MainWindowController.showProcess(_:)), "")
             i.representedObject = kind.rawValue
             if kind == .reverse || kind == .trimSilence { process.addItem(.separator()) }
         }
@@ -117,11 +119,11 @@ enum MainMenu {
         item(sequence, "Match Loudness", #selector(MainWindowController.toggleMatchLoudness(_:)), "m", [])
         item(sequence, "Play Pre-masters", #selector(MainWindowController.toggleSequenceVersion(_:)), "v", [])
         sequence.addItem(.separator())
-        item(sequence, "Replace File...", #selector(MainWindowController.replaceSequenceFile(_:)), "i", [.command, .shift])
-        item(sequence, "Set Pre-master...", #selector(MainWindowController.setSequencePremaster(_:)), "")
+        item(sequence, "Replace File…", #selector(MainWindowController.replaceSequenceFile(_:)), "i", [.command, .shift])
+        item(sequence, "Set Pre-master…", #selector(MainWindowController.setSequencePremaster(_:)), "")
         item(sequence, "Remove Pre-master", #selector(MainWindowController.removeSequencePremaster(_:)), "")
-        item(sequence, "Add Pre-masters...", #selector(MainWindowController.addSequencePremasters(_:)), "")
-        item(sequence, "Align Pre-master...", #selector(MainWindowController.alignSequencePremaster(_:)), "")
+        item(sequence, "Add Pre-masters…", #selector(MainWindowController.addSequencePremasters(_:)), "")
+        item(sequence, "Align Pre-master…", #selector(MainWindowController.alignSequencePremaster(_:)), "")
         item(sequence, "Confirm Alignment", #selector(MainWindowController.confirmSequenceAlignment(_:)), "")
         item(sequence, "Show in Finder", #selector(MainWindowController.showSequenceFileInFinder(_:)), "")
 

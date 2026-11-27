@@ -419,6 +419,110 @@ final class SelfTest {
             let open = app.controllers.contains { $0.tapeDocument.package.url.standardizedFileURL.path == url.standardizedFileURL.path }
             write("openpackage \(url.lastPathComponent): open here \(open); message "
                   + "\(app.lastOpenElsewhere != before ? "'\(app.lastOpenElsewhere ?? "")'" : "none"); \(app.controllers.count) window(s)")
+        case "moveproject":
+            // moveproject <path.tape>: the front project saved to that place (as Save As does with an untitled one).
+            guard let path = args.first else { break }
+            try c.tapeDocument.move(to: URL(fileURLWithPath: path))
+            c.tapeDocument.saveNow()
+            c.tapeDocument.flushSaves()
+            write("moveproject: now \(c.tapeDocument.package.url.path)")
+        case "missing":
+            // missing: what the front project misses, the count the question gives, and whether the menu item is on.
+            let d = c.tapeDocument
+            let item = NSMenuItem(title: "Locate Missing Files…", action: #selector(MainWindowController.locateMissingFiles(_:)), keyEquivalent: "")
+            write("missing: \(d.missingFileCount) file(s); menu item \(c.validateMenuItem(item) ? "on" : "off"); "
+                  + "\(d.failures.count) source(s) offline, \(d.loaded.count) loaded")
+            for m in d.missingFiles {
+                let kind: String
+                switch m.slot {
+                case .source: kind = "source"
+                case .master: kind = "master"
+                case .premaster: kind = "pre-master"
+                }
+                write("  \(kind) \(m.wanted.path)")
+            }
+        case "locatefolder":
+            // locatefolder <folder> [cancel [png]]: Choose Folder… with that folder; waits for the report. With cancel,
+            // Cancel is clicked once the progress sheet has counted files (its picture to png first).
+            guard let path = args.first else { break }
+            var finished = false
+            var done: TapeDocument.LocateReport?
+            c.searchForMissingFiles(in: URL(fileURLWithPath: path)) { done = $0; finished = true }
+            if args.count > 1, args[1] == "cancel" {
+                for _ in 0..<2000 where !(c.progressSheet?.detailText.contains("files looked at") ?? true) {
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                guard let sheet = c.progressSheet else { return write("locatefolder: finished before Cancel") }
+                write("locatefolder progress: '\(sheet.detailText)' on sheet "
+                      + "\(c.window?.attachedSheet === sheet.panel)")
+                if args.count > 2 {
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    if c.progressSheet === sheet { snapshot(c, to: args[2]) }
+                }
+                sheet.cancelButton.performClick(nil)
+            }
+            for _ in 0..<2400 where !finished { try await Task.sleep(nanoseconds: 50_000_000) }
+            guard finished else { return write("locatefolder: nothing to look for or no answer") }
+            guard let done else {
+                return write("locatefolder: cancelled, nothing linked: \(c.tapeDocument.missingFileCount) missing; "
+                             + "undo '\(c.tapeDocument.undoManager.undoActionName)'; sheet \(c.window?.attachedSheet == nil ? "none" : "open")")
+            }
+            write("locatefolder: '\(done.title)' '\(done.details)'; undo '\(c.tapeDocument.undoManager.undoActionName)'")
+        case "selfcontained":
+            // selfcontained <dest.tape> [cancel [png]]: Save Self-contained Copy… to that place. Logs the sheet before
+            // the start and presses its first button (Copy, or OK when it refuses). With cancel, Cancel is clicked once
+            // a fifth is done (its picture to png first). Then what is at the destination and the closing message.
+            guard let path = args.first else { break }
+            let destination = URL(fileURLWithPath: path)
+            var outcome: MainWindowController.CopyOutcome?
+            c.offerSelfContainedCopy(to: destination) { outcome = $0 }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            guard let plan = c.openAlert else { return write("selfcontained: no sheet") }
+            write("selfcontained plan: '\(plan.messageText)' '\(plan.informativeText)' buttons \(plan.buttons.map(\.title))")
+            plan.buttons[0].performClick(nil)
+            if args.count > 1, args[1] == "cancel" {
+                for _ in 0..<4000 where outcome == nil && (c.progressSheet?.fraction ?? 0) < 0.2 {
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                guard let sheet = c.progressSheet else { return write("selfcontained: finished before Cancel") }
+                write(String(format: "selfcontained progress: '%@' %.0f%% on sheet %@", sheet.detailText, (sheet.fraction ?? 0) * 100,
+                             "\(c.window?.attachedSheet === sheet.panel)"))
+                if args.count > 2 { snapshot(c, to: args[2]) }
+                sheet.cancelButton.performClick(nil)
+            }
+            for _ in 0..<12000 where outcome == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+            let siblings = (try? FileManager.default.contentsOfDirectory(atPath: destination.deletingLastPathComponent().path)) ?? []
+            let staging = (try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory() + "TemporaryItems")) ?? []
+            let leftovers = siblings.filter { $0.contains("copying") } + staging.filter { $0.contains("Tape") }
+            let state = switch outcome {
+            case .copied?: "copied"
+            case .cancelled?: "cancelled"
+            case let .failed(message)?: "failed: \(message)"
+            case .notStarted?: "not started"
+            case nil: "no answer"
+            }
+            write("selfcontained: \(state); at the destination \(FileManager.default.fileExists(atPath: path) ? "a package" : "nothing"); "
+                  + "temporary folders left \(leftovers.count)")
+            try await Task.sleep(nanoseconds: 200_000_000)
+            if let done = c.openAlert { write("selfcontained done: '\(done.messageText)' '\(done.informativeText)' buttons \(done.buttons.map(\.title))") }
+        case "locatehand":
+            // locatehand master|premaster <track number> <file>, or source <region index> <file>: Locate… chosen there.
+            guard args.count >= 3 else { break }
+            let d = c.tapeDocument
+            let slot: TapeDocument.FileSlot
+            if args[0] == "source" {
+                let regions = d.project.regions.sorted { $0.position < $1.position }
+                guard let i = Int(args[1]), regions.indices.contains(i - 1) else { return write("locatehand: no region \(args[1])") }
+                slot = .source(regions[i - 1].sourceId)
+            } else {
+                let entries = d.sequence.entries
+                guard let i = Int(args[1]), entries.indices.contains(i - 1) else { return write("locatehand: no track \(args[1])") }
+                slot = args[0] == "premaster" ? .premaster(entries[i - 1].id) : .master(entries[i - 1].id)
+            }
+            let handled = c.locateByHand(slot, at: URL(fileURLWithPath: args[2]))
+            try await Task.sleep(nanoseconds: 200_000_000)
+            write("locatehand: handled \(handled); undo '\(d.undoManager.undoActionName)'; report "
+                  + (c.openAlert.map { "'\($0.messageText)' '\($0.informativeText)'" } ?? "none"))
         case "spawn":
             // spawn <command> <args>...: a helper process that runs on its own (a file watcher); `spawned` waits for it.
             let p = Process()
@@ -487,11 +591,24 @@ final class SelfTest {
     }
 
     private static let windowless: Set<String> = ["new", "wait", "files", "fileinfo", "launch", "waitfile", "trashed", "package",
-                                                  "stamp", "removefile", "spawned", "quit"]
+                                                  "stamp", "removefile", "spawned", "shell", "quit"]
 
     /// Commands that need no window, so they run after the last one closed too.
     private func windowless(_ command: String, _ args: [String]) async throws {
         switch command {
+        case "shell":
+            // shell <command> <args>...: runs it, waits, and logs what it prints.
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = args
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            try p.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") { write("  | " + line) }
+            write("shell status \(p.terminationStatus)")
         case "spawned":
             // spawned [seconds]: waits for the helper to finish.
             let limit = Double(args.first ?? "30") ?? 30
@@ -1001,6 +1118,11 @@ final class SelfTest {
             view.mouseDown(with: event(.leftMouseDown))
             view.mouseUp(with: event(.leftMouseUp))
         case "right": view.rightMouseDown(with: event(.rightMouseDown))
+        case "menu":
+            // mouse menu <x> <y>: the context menu a right click there opens, each item and whether it is on.
+            let items = view.menu(for: event(.rightMouseDown))?.items ?? []
+            write("context menu: " + (items.isEmpty ? "none" : items.map { "[\($0.title)\(controller.validateMenuItem($0) ? "" : ", off")]" }
+                .joined(separator: " ")))
         default: write("unknown mouse \(args[0])")
         }
     }
@@ -1377,6 +1499,52 @@ final class SelfTest {
         case "checkfiles":
             d.checkSequenceFiles()
             write("sequence files checked")
+        case "state" where args.count >= 2:
+            // sequence state <file>: every row as the project keeps it and the status it shows, without where its
+            // files are and their dates (a copy may have new ones), written to <file> to compare before and after the
+            // files move. Whether the offset and the difference check still hold for the files as they are now stands
+            // in for the content ids.
+            func word(_ s: SequenceFileState?) -> String {
+                switch s {
+                case nil, .unchanged?: return "ok"
+                case .changed?: return "FILE CHANGED"
+                case .moved?: return "moved"
+                case .missing?: return "MISSING"
+                }
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            var lines: [String] = []
+            for entry in e.sequence.entries {
+                var kept = entry
+                kept.file.path = kept.file.fileName
+                kept.file.bookmark = nil
+                kept.file.relativePath = nil
+                kept.file.inPackage = nil
+                kept.file.origin = nil
+                kept.file.modified = .distantPast
+                var holds = ""
+                if var p = kept.premaster {
+                    let now = d.alignmentVersions(entry)
+                    holds = "offset for these files \(p.alignedVersions == now), difference for these files "
+                        + "\(p.difference.map { $0.versions == now } ?? false), "
+                    p.file.path = p.file.fileName
+                    p.file.bookmark = nil
+                    p.file.relativePath = nil
+                    p.file.inPackage = nil
+                    p.file.origin = nil
+                    p.file.modified = .distantPast
+                    p.alignedVersions = nil
+                    p.difference?.versions = []
+                    kept.premaster = p
+                }
+                let json = String(decoding: try encoder.encode(kept), as: UTF8.self)
+                lines.append("\(e.sequence.numbers(bySide: true)[entry.id] ?? "") master \(word(d.sequenceFileStates[entry.id])), "
+                             + "pre-master \(word(d.premasterFileStates[entry.id])), \(holds)\(d.premasterStatus(entry)) \(json)")
+            }
+            try (lines.joined(separator: "\n") + "\n").write(toFile: args[1], atomically: true, encoding: .utf8)
+            let flagged = lines.filter { $0.contains("FILE CHANGED") || $0.contains("MISSING") }.count
+            write("sequence state \(args[1]): \(lines.count) rows, \(flagged) saying File changed or missing")
         case "target" where args.count >= 3:
             let kind = SideTarget.Kind(rawValue: args[1]) ?? .free
             let minutes = Double(args[2]) ?? kind.standardSeconds / 60

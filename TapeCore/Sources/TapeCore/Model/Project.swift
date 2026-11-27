@@ -169,6 +169,9 @@ public struct SourceRef: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var frameCount: Int64
     /// For recordings: native frames of pre-roll before the moment R was pressed.
     public var preRollFrames: Int64?
+    /// For an external file in the folder the `.tape` package is in or below: its place from there, as
+    /// `SequenceFile.relativePath`.
+    public var relativePath: String?
 
     public init(id: UUID = UUID(), name: String, location: Location, sampleRate: Double, channelCount: Int, frameCount: Int64,
                 preRollFrames: Int64? = nil, origin: Origin? = nil) {

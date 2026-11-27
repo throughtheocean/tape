@@ -8,7 +8,7 @@ stamp /tmp/tape-m6-b.wav
 import /tmp/tape-m6-b.wav
 waitLoaded
 mouse click f100000 wave
-menu Remove DC Offset...
+menu Remove DC Offset…
 wait 0.5
 sheet return
 waitApply

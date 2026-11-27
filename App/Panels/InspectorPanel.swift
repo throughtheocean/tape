@@ -48,7 +48,7 @@ struct InspectorPanel: View {
         shortcut("S  E", "Zoom to first, last 15 s")
         shortcut("B", "Insert or remove a side break")
         shortcut("F", "Default fades")
-        shortcut("Option Cmd F", "Fades...")
+        shortcut("Option Cmd F", "Fades…")
         shortcut("Drag edges", "Trim; corners fade")
         shortcut("Option drag", "Fade shape")
         shortcut("M", "Match Loudness (listening)")

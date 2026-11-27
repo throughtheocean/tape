@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         controller.focusTimeline()
         rememberOpenDocuments()
+        DispatchQueue.main.async { controller.askAboutMissingFiles() }
         return controller
     }
 
