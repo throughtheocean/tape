@@ -2363,3 +2363,303 @@ Self-test: `python3 scripts/selftest/make-premaster-album.py /tmp/tape-collect/A
 - Files in `files/` count as the package's own audio for the close question. Clean Up Sources still looks in `sources/` only, so it never deletes from `files/`.
 - A file inside a self-contained copy with the same size and a date within the 2 seconds of step 1 is the same file when the copy opens: Tape takes the date the disk shows and carries offsets and confirmations over, as Locate does for the same file. This covers a copy moved to, or written onto, a disk that rounds dates (exFAT, FAT, HFS+). The move onto exFAT is tested; a copy written directly onto exFAT goes through the same code but was not run as a test.
 - Not built, as agreed: updating a self-contained project when a master is bounced again.
+
+## Sequence sets, step 1: facts stored once (invisible)
+
+Started from `ffa9999`. Built on Xcode 26.2, macOS 15.8.2, Debug and Release. Nothing staged or committed. One sequence, no new menu, no new format.
+
+### What works
+
+- **Three stores** on the project (`Project.facts`, `SequenceFacts`): files by id (one record per path, with its accepted stamp), tracks (master file, pre-master file, the pair the alignment is for), and alignments keyed by the pair of content ids (offset, confidence, set by hand, close call, difference and confirmation). The sequence keeps only its decisions; each row names its track. `Project.sequence` is the join, so everything that reads the sequence reads what it read before.
+- **Facts change only through explicit calls** on `Project`: `updateFile`, `relocate`, `replaceMaster`, `setPremaster`, `removePremaster`, `updateAlignment`, `adoptAlignment`. A row's `file` and `premaster` have no public setter, so the app cannot write them: the compiler found the 19 places (TapeDocument, Locate, the editor, the self-test) and each now makes its call. A file or alignment that reaches `Project.sequence` anyway is not taken: the old value stays, it is logged, and a Debug build stops.
+- **File states per file.** Changed, missing and moved are kept by file id; every row that plays a file shows the same state, and playing a new bounce takes it for all of them.
+- **The alignment runner keyed by pair.** It runs once per pair of files; a row whose pair has an alignment takes it instead of matching again.
+- **The same track twice in one sequence.** Two rows with the same master share a track: a row added for a file the sequence already plays gets its pre-master and alignment at once, and Replace File… or a new pre-master on one changes both. (The question "“Halo” is also used as B4 in this sequence." comes in step 3.)
+- **Reading formats 2 to 4** fills the stores; writing writes the join, byte for byte as before.
+
+### How to check
+
+- `cd TapeCore && swift test`: 233 tests, 11 skipped, 0 failures (the 227 before, unchanged, and 6 new in `SequenceFactsTests`: the same pair on two rows reads and writes back unchanged and shares one track; one confirmation serves both rows; an added row joins its master's track; a fact written through the sequence is kept and logged; two differing alignments of one pair read as the confirmed one; real documents write back byte for byte).
+- Real projects, copies only (`TAPE_ROUNDTRIP` with `/tmp/tape-real/1..3`, from `MaikBluhm-GateOfYears-A.tape` and the two `Untitled.tape`; these are all the `.tape` packages on this Mac): each writes the same bytes as the build before this step, and a second save changes nothing. The sequence project comes back identical to its original. The two without a sequence gain the newer view fields on their first save, with either build.
+- `scripts/selftest/sets-step1-album.txt` (the 12-track album, a trim and fade on row 2, an offset set by hand on row 5, then 02 Halo added again as row 13 with the same pre-master): the export with the new build against the build before, "13 of 13 wav files identical". The row states are the same apart from row ids. Row 13 is aligned at once instead of being matched again; its `reference.txt` line names the pre-master as `/private/tmp/…` (the path the shared file was first known by) where it said `/tmp/…`.
+- 16 existing self-tests, each run with the build before and with this one, logs compared (`sequence-step1` to `4`, `sequence-premaster-step1` to `3`, `-revisions`, `-differs`, `-hot`, `-loop`, `locate-step1-album`, `collect-step2`, `m3-edit`, `m5-export`, `m6-multitrack`): the same apart from file dates, timings, export folder numbers and progress snapshots. One run of `sequence-premaster-loop` with the new build said "Cancelled. Nothing was written." for its last export; run again, it exported, and the log matches the build before. Nothing in this step cancels an export.
+
+### Calls I made
+
+- The guard is `internal(set)`: the app (a separate module) cannot write a row's file or pre-master, while TapeCore and its tests (`@testable`) can still build free-standing rows, so the tests stay unchanged.
+- Locate from the row puts the file the row knew at the new place, for every row that plays it; Replace File… gives the row's track another file.
+- Reading a document, rows share a track only when both their files are the same, so every older document reads back as it was. Two rows that knew one file or one pair differently are merged (later stamp; confirmed, then set by hand, then surer match); that is the only case where writing back changes the file, and none of the real projects has it.
+
+## Replace File takes the new file's title
+
+Built on top of the uncommitted sequence sets step 1. Nothing staged or committed.
+
+### What works
+
+- A title Tape made from the file name follows the master: Replace File… (menu and context menu), Replace Master on a drop, and Locate with a file of another name give the row the new file's title, and the export name under it follows at once. A title you typed stays. Trims, fades, gap and note stay in both cases.
+- Nothing is stored: at the replace, the row's title is compared with the title the old file gives (`SequenceEntry.title(for:)`, the same code that titles a new row). Every row of the track is checked on its own, so with the same track twice one row can follow while the other keeps its entered title. ("All Sequences" does not exist yet; it will use the same code.)
+- The pre-master (set, replace, locate, remove) and a changed file on the same path change no title.
+- Undo of a replace brings back file and title in one step.
+- Clearing a title and pressing Return gives it the file's title again (in the list and in the Inspector); the export name shows that while the field is empty. The next replace then follows again.
+
+### How to check
+
+- `cd TapeCore && swift test`: 238 tests, 11 skipped, 0 failures (5 new: from the file vs entered with the export name, Locate under another name, the pre-master, undo, a cleared title). With `TAPE_ROUNDTRIP` the five projects on this Mac (copies) write back byte for byte.
+- `python3 scripts/selftest/make-sequence-media.py`, then `scripts/selftest.sh scripts/selftest/sequence-replace-title.txt 120`: row 1 becomes "tape-seq-03", row 3 (same track, "Reprise") stays, undo brings back "tape-seq-01" with its file, row 2 ("My Title") stays on replace, cleared it becomes "tape-seq-04" and then follows to "tape-seq-05", the pre-master changes nothing.
+- `sequence-step2` (row 16 now "tape-seq-bounce-moved") and `sequence-premaster-differs` (row 3 now "… Master b") show the new titles; the rest of both runs is as before.
+
+### Open
+
+- A master renamed in the Finder and found again by its bookmark keeps its old title: the file record is updated quietly and the title is not compared. From then on the title no longer matches the file's name, so the next replace treats it as entered.
+- Rows from before this change whose title was left over from an earlier Replace File or Locate now count as entered and stay. Clearing the title puts them back on the file's.
+
+## Handover step 1: the clean version (0.13.0)
+
+Built on top of the uncommitted sets step 1 and the replace-title change. Nothing staged or committed. Steps 2 and 3 of the handover, and sets steps 2 and 3, are not started.
+
+### What works
+
+- **The model.** A track has a third optional file, the clean: `SequenceTrack.clean` with its own alignment keyed (master, clean), written only through `Project.setClean`, `removeClean`, `updateAlignment(row:.clean)` and `adoptAlignment(row:.clean)`, like the pre-master. The row's `clean` is a `PremasterSource` like `premaster`. No new format number: a document with a clean is format 4, as with a pre-master. The same track twice in one sequence: both rows have the clean. Nothing about the clean changes a title.
+- **Everything the pre-master has:** an automatic offset against the master with score, set by hand (Align Clean…), "File changed, check alignment", the close call, the check against the master with Go To and Confirm, the coverage warnings, its own measurements, missing and Locate (also in the count at open and in Locate Missing Files), the date rule, the relative path, and Save Self-contained Copy (the 12-track album copies 32 files: 12 masters, 12 pre-masters, 8 cleans). The range comes from the master; title, trims, fades, gap and note stay the row's.
+- **Aligning.** The clean is matched against the master and against the row's pre-master (when that is aligned) and keeps the stronger match. A match against the pre-master at q is stored as P + q, so the offset is always against the master. All pre-masters are aligned before any clean. The difference check runs against the master. The tooltip and the inspector say what it was matched against, with both scores.
+- **The switch: Master | Pre-master | Clean**, keys **1, 2, 3**, and **V** back to the position before (so V alone still flips between two, and from a fresh document it goes Master to Pre-master as before). The three positions are three lanes of one edit list; any switch while playing stays on the sample, with the usual short crossfade. On Clean a row without a clean plays its pre-master, or its master if it has neither, and says so in orange ("Plays pre-master: no clean", "Plays master: no clean or pre-master"). The badge is `M P C`, `M P` or `M`. Match Loudness turns every row down to the quietest version in the sequence, on every position. The view state remembers Clean.
+- **Adding.** Add Versions… (was Add Pre-masters…) sorts the files: a name with "clean" as a word of its own goes to the clean slot, every other file to the pre-master slot; each slot is paired on its own (names, revisions, then sound), and the sheet has one column per slot that has files. A drop onto a row asks Set as Pre-master / Set as Clean / Replace Master (Replace … when the row has one), with the button the file name suggests as the default. Sequence menu: Set Clean…, Remove Clean, Align Clean…, Play Master / Pre-master / Clean, Switch Back. The row's context menu and the inspector have a Clean section like the pre-master's.
+- Export Pre-master is unchanged (the clean in the export is step 2).
+
+### Scores: clean against master, clean against pre-master
+
+From `handover-step1-clean.txt` (the clean is the music, the pre-master that through tilt EQ and a slow compressor, the master that through soft clipping and a hard ceiling, cut tighter; clean and pre-master each with their own head and tail):
+
+| Track | Against master | Against pre-master | Error of the stored offset |
+|---|---|---|---|
+| 01 | 0.860 | 0.913 | 0.074 ms |
+| 02 | 0.880 | 0.992 | 0.074 ms |
+| 03 | 0.854 | 0.959 | 0.073 ms |
+| 04 | 0.923 | 0.938 | 0.098 ms |
+| 05 | 0.827 | 0.964 | 0.050 ms |
+| 07 | 0.833 | 0.956 | 0.172 ms |
+| 09 (96 kHz clean) | 0.901 | 0.936 | 0.073 ms |
+| 11 | 0.869 | 0.983 | 0.078 ms |
+
+Every clean scored higher against its pre-master (by 0.02 to 0.14) and was stored through it. Against the master alone each would have been clear as well (all above 0.50).
+
+### How to check
+
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/handover-step1-clean.txt 400`:
+  - Add Versions… from one folder of 21 files: 12 pre-masters and 8 cleans by name, "04 Saltwater Rev 08 Clean" left unmatched (score 0.096); one undo step "Add Versions".
+  - "12 of 12 within 1 ms, worst 0.004 ms" and "(clean): 8 of 8 within 1 ms, worst 0.172 ms", again after Remove Clean and a drop with Set as Clean, after locating a missing clean, and after reopening (the switch comes back on Clean).
+  - While playing: Master to Clean, Clean to Pre-master, Pre-master to Clean, Clean to Master, Master to Pre-master, Pre-master to Master; "playing yes" every time, the lanes 0.000 and ±0.083 ms apart. In 06 (no clean) Clean plays the pre-master; 09's 96 kHz clean plays in step.
+  - `keyevent 1`, `2`, `3`, `v` are taken by the menus' real key matching ("handled true"). A background run has no key window, so the switching itself is checked through the menu items (`key 3` and so on).
+  - Align Clean…: Cancel keeps the found offset, a 2 ms nudge is "by hand" with undo "Align Clean", Find Again brings back the found one.
+  - The drop on a row preselects Set as Clean for "01 Night Drive clean.wav" and Replace Pre-master for "08 Lantern premaster.wav".
+  - The same master dropped again as row 13 has M P C at once.
+  - A clean deleted from disk: "missing: 1 file(s)", the row says "Plays pre-master: · Clean missing · Locate…".
+  - Snapshots: `/tmp/tape-handover-pairing-sheet.png`, `-clean.png`, `-align-clean-sheet.png`, `-missing.png`.
+- `cd TapeCore && swift test`: 243 tests, 12 skipped, 0 failures (5 new in `SequenceFactsTests`: the clean is the track's and round-trips byte for byte, no title change, the switch on Clean written for older builds, the slot from the file name, `matchClean` keeps the stronger match with the offset against the master). With `TAPE_ROUNDTRIP` the six projects on this Mac (copies) write back byte for byte.
+- Existing self-tests run with this build: `sequence-premaster-step1`, `-step2`, `-revisions`, `-differs`, `sets-step1-album`, `locate-step1-album`, `sequence-replace-title`: offsets, pairing, exports and reopen as before.
+
+### Calls I made
+
+- The switch on Clean is saved as `sequenceVersion: "premaster"` plus `sequenceClean: true`. A build without the clean would fail to read "clean" there; this way it reads Pre-master, and the unknown key opens the document read-only, as with any newer field.
+- Keys: 1 to 4 were taken only in the Compare view (Hear Version A to D, off in Sequence), so in the Sequence view they now pick the switch positions; the View menu's items take the same job there, so a key works whichever item AppKit matches first. V changed from "Master or Pre-master" to "back to the position before".
+- Replacing a clean that was set by hand keeps the offset and asks for a check, as for the pre-master.
+- A clean whose file has the same content id as the pre-master (the same file chosen twice) shares its alignment; that is the same audio, so nothing to align differently.
+- `sequence reopen` in `sequence-premaster-step2` says "same sequence false" right after an offset set by hand: the check against the master for the new offset finishes in the reopened document before the comparison, while the old one still had the check for the found offset. Nothing is lost; it has nothing to do with the clean. The self-test now names the field that differs.
+
+### Version
+
+0.13.0. About shows "Version 0.13.0 (42)".
+
+## Handover step 2: export with clean versions (0.14.0)
+
+Built on handover step 1. Nothing staged or committed. Step 3 (reference masters) is not started.
+
+### First: "same sequence false" in sequence-premaster-step2
+
+`sequence reopen` now waits until neither document runs or waits for an alignment or a difference check (`SelfTest.settle`: no `aligningPair`, no `checkingPair`, no row needing an alignment or a check, for both versions), first in the old document, then in the reopened one, and compares only then. Both settle in about a second. "same sequence true" on three runs in a row (1.0/0.8 s, 0.9/0.8 s, 0.9/0.8 s waited), and twice more since in the regression runs. So it was timing: the check for the offset set by hand had not finished in the old document when it was compared.
+
+### What works
+
+- **Include clean versions** in Export Pre-master, shown when any row has a clean and on each time the sheet opens (not remembered). Off, the export is the pre-master export as before.
+- **Pre-masters as before**: every track needs one, problems block.
+- **A track without a clean never blocks**: the sheet lists it ("No clean version, the pre-master goes alone: …"), the tracklist says "no clean version".
+- **A clean that is there but not ready blocks**, the row named, while the box is on: not aligned, close call not confirmed, difference not confirmed, file changed, still aligning or checking, or its file missing.
+- **Same range, trims and fades**: the clean is placed through its own offset over the master's range, so in time it is exactly as long as the pre-master. Where a file does not reach the whole range, the sheet says so with the amount ("A4 …, clean: Clean ends 12.83 s before the trim end").
+- **The checks run on the clean files too** (clipping, true peak, abrupt start or end, cut tail, changed, coverage, mixed formats), each marked "…, clean: …".
+- **Clean side files** only when every track of the side has a clean that can go out; otherwise the sheet says which side and why ("Side B gets no clean side file: B1 …, B3 …, B5 …, B7 … have no clean version", or "… until the clean of A4 … can go out").
+- **Names**: token `{version}` (Version in the token palette) is `premaster` or `clean`. Defaults `{nr}-{artist}-{title}-{version}` and `{artist}-{album}-side-{side}-{version}`. A pattern of your own without `{version}` gets `-clean` for the clean files (`A1_01 Night Drive - Master.wav` and `A1_01 Night Drive - Master-clean.wav`). A remembered old default (`…-premaster`) is read as the new one, so pre-master names do not change.
+- **Note to the engineer**: a new sequence field, several lines, edited in the sheet, printed at the top of tracklist.txt, kept with the document (left out of the file when empty, so documents without one are written as before). With cleans going out and no note yet, the sheet offers the text from the prompt to edit; what the sheet holds goes into the sequence when the export starts (one undo step "Note to the Engineer").
+- **tracklist.txt**: a Version column; under each pre-master its clean with its own length, start, format, sample peak, true peak and loudness, or "no clean version". The side list names both side files or why the clean one is left out.
+- **reference.txt**: in each track's block, next to the pre-master's, the clean's file in the delivery, its path, size, date, format, offset with score or "set by hand", range, coverage, a confirmed difference, its length. Clean side files have their own entries.
+- Folder: `artist-album-premaster/` with `tracklist.txt`, `tracks/A1-…-premaster.wav` and `-clean.wav`, `sides/…-side-A-premaster.wav` and `-clean.wav`.
+
+### How to check
+
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/handover-step2-export.txt 600` (sides A = 01 to 05, all with a clean; B = 06 to 12, four without):
+  - "cleans: 8 written, worst length difference to the pre-master 0.000 ms"; each clean outside its fades byte for byte its source (also 09's 96 kHz clean).
+  - "without a clean (4, not blocking): B1 06 …, B3 08 …, B5 10 …, B7 12 …", can export true.
+  - "clean side A: 238.4686 s, pre-master side 238.4686 s, … file 11446495: match"; "clean side B skipped: … have no clean version".
+  - "reference lists 8 of 8 clean paths, 4 'no clean version'; tracklist names both files of 8 tracks, 4 lines 'no clean version'"; tracklist starts with "Note to the engineer".
+  - The box off: 14 files, no clean. The pattern `{nr}_{title}`: cleans end in `-clean.wav`.
+  - Rev 08's clean on 04: refused by the match, blocks ("clean not aligned"); set by hand at its music, "clean differs from 0:35 to the end … Go To, listen, then Confirm" blocks; confirmed, it goes out, the reference says "Differs: … heard and confirmed", the sheet "Clean ends 12.83 s before the trim end".
+  - Reopen: same sequence true, the note 233 characters.
+  - Snapshot of the sheet: `/tmp/tape-premaster-sheet.png`.
+- `cd TapeCore && swift test`: 249 tests, 12 skipped, 0 failures (6 new in `HandoverExportTests`: cleans next to pre-masters as long, no clean does not block, clean sides only when complete, a blocked clean blocks only with the box on, tracklist with note and both files, reference lines, `{version}` and `-clean`, old defaults read as new, the box not remembered, the note kept and left out when empty).
+- Regressions with this build: `handover-step1-clean`, `sequence-premaster-step1`, `-step2`, `-step3`, `-differs`, `-revisions`, `sets-step1-album`, `sequence-replace-title`: as before.
+
+### Calls I made
+
+- `{version}` is `premaster` also when no row has a pre-master and the masters are written: so those names stay as they were. The prompt names only `premaster` and `clean`.
+- A clean that is set but whose file is missing counts as "exists but has a problem" and blocks; "a missing clean never blocks" I read as "no clean".
+- A clean shorter than the range is a coverage warning with the amount, as for the pre-master, not a block. It then is shorter than its pre-master (the decoy: 40.68 s against 53.51 s); the eight real cleans are equal.
+- The offered note goes into the sequence with the export, so a later export (also one without cleans) prints it again. Edit or empty it in the sheet.
+- Starts within a side are now counted in seconds. Before, a side with tracks at different rates showed wrong starts after the odd one (B2 at 0:49.963 instead of 0:54.381 after the 44.1 kHz 06); such a side's file is not written, only the tracklist column was off.
+- In the test album the pre-master side B is not written either (06's pre-master is 44.1 kHz), as before step 2.
+
+### Version
+
+0.14.0. About shows "Version 0.14.0 (42)".
+
+## Handover step 3: my masters as reference (0.15.0)
+
+Built on handover step 2 with its six decisions. Nothing staged or committed. This completes the handover prompt.
+
+### What works
+
+- **Include my masters as reference** in Export Pre-master: off until turned on, remembered. Shown when the export writes pre-masters.
+- **One file per track into `reference-masters/`**, nowhere else: never in `tracks/` or `sides/`, no side files. The master as the row plays it in the Master position, with its trims and fades, in the master's own format; no conversion, normalising, dither or gain; untouched samples copied exactly. So it starts at the same moment and is as long in time as the pre-master and the clean, also when the master has another rate.
+- **Names**: `{version}` is `reference-master` (`A1-…-reference-master.wav`); a pattern of your own without `{version}` gets `-reference-master`.
+- **The rule that stays**: a track without a pre-master blocks, box on or off.
+- **Blocks**: with the box on, a master changed and not yet played through blocks, the row named. A missing master blocks the row already.
+- **Checks**: none run on reference masters (they are limited on purpose); their peak, true peak and loudness are only listed.
+- **tracklist.txt**: "All files of a track start at the same moment and have the same length." near the top (with cleans or reference masters), "reference-masters/ holds my own masters, for reference only.", and per track a "Reference master" line after the others, with its values, marked "reference only". The note gets the reference sentence offered at its end. reference.txt names the reference file in each track's block.
+- **The stale note (addition to step 2)**: when the note is still exactly a text the sheet offered (the clean text, the reference sentence, or both) and the export does not write what it describes, the sheet says so above Export: "The note mentions clean versions, but none are exported." and "The note mentions reference masters, but none are exported." Warn only. A note edited in the sheet (or anything else that is not exactly an offered text) gets none.
+
+### How to check
+
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/handover-step3-reference.txt 900` (sides A 01 to 05, B 06 to 12; trim and fade in on 02, trim end and fade out on 06, whose pre-master is 44.1 kHz against a 48 kHz master):
+  - All three: 35 files, "reference masters: 12 written, 12 equal the master outside trims and fades, worst spread of a track's files 0.007 ms" (the 0.007 ms is 06 at 44.1 against 48 kHz; every other track 0.000), "cleans: 8 written, … 0.000 ms", `reference-masters/` there, the two lines near the top, 12 lines "reference only", note "the offered text and the reference sentence".
+  - Cancel at 3 %: "Cancelled. Nothing was written.", "0 new entries".
+  - Box off: "reference-masters/ folder: no". With the note stored by the first export: "above Export: The note mentions reference masters, but none are exported." (and, with cleans off as well, the clean warning too). An edited note: no warning, no line with "reference".
+  - 08's master touched: "B3 08 Lantern - Master: master changed since the sequence was last played (reference master); …" with the box on; off, it exports.
+  - Remove Pre-master on 04: "A4 …: no pre-master; its master would end up among the pre-masters" with the box on and off.
+  - Snapshot: `/tmp/tape-premaster-sheet.png`.
+- `cd TapeCore && swift test`: 253 tests, 12 skipped, 0 failures (4 new in `HandoverExportTests`: reference masters in their own folder and as long, names, off means no folder and no line, a changed master blocks only as reference, none in an export of masters, the offered sentence, the box remembered, the stale-note warnings).
+- Regressions with this build: `handover-step2-export`, `handover-step1-clean`, `sequence-premaster-step2` (same sequence true), `-step3`, `-differs`, `sets-step1-album`: as before; step 2's box-off export now also shows the clean warning.
+
+### Calls I made
+
+- "Changed and not yet checked" is Tape's changed-since-played state: it clears when the track has been played through. The block text says so.
+- The box is shown only when the export writes pre-masters. With no pre-master in the sequence the export writes the masters themselves, as before; a reference copy of them would be the same files.
+- The reference sentence is offered at the end of any note that does not hold it yet, also one of your own, after a blank line; the clean text only into an empty note, as in step 2. The sheet offers again whenever a box changes, until you edit the note in the sheet.
+- "Exactly an offered text" ignores spaces and line breaks at the ends. A note typed by hand to be exactly an offered text counts as offered.
+- With the box off, a stored note that still holds the reference sentence prints it in the tracklist; that is the case the warning is for.
+- In "Gaps in track files: as silence", reference masters get the gap too, so they stay as long as their pre-masters.
+
+### Version
+
+0.15.0. About shows "Version 0.15.0 (42)".
+
+## Replace title 02: renamed in the Finder, Use File Name as Title (0.15.1)
+
+Built on handover step 3. Nothing staged or committed.
+
+### What works
+
+- **A master renamed in the Finder follows the title rule.** When the bookmark finds a master under another name, its rows go through the same `followMaster` as Replace File and Locate (`Project.moveFile`, no second comparison). A title from the file takes the new name; an entered title stays; trims, fades, gap and note stay. A renamed pre-master or clean changes no title. It works when the file is renamed with the project open (the check on show, on open, and when Tape becomes active) and when it is renamed with the project closed (the check on open).
+- **Changed state and undo (section 1):** the title is treated like the new path. Neither makes an undo step. Both count as a change to the document, which autosave writes. Undo of a later edit brings back the old path for a moment; the file check that follows every undo finds the file again and retitles again.
+- **Use File Name as Title**, in the Sequence menu (under Replace File…) and in the row's context menu. It works on any number of selected rows; each row gets its master's file name, and a row that already matches does not change. It is off when no selected row would change (and absent from the context menu then). One undo step; export names update at once. **No key**: the free combinations near Replace File (Shift Command I) do not fit the name, so it has none.
+- **Inspector**, under the title field: "Follows the file name", or "Entered by hand" with a **Use File Name** button (its tooltip shows the name it would set).
+- **The list mark**: a small ✎ right after a title entered by hand that differs from the file name, in the secondary text colour at about half strength, 10 pt. The row's tooltip says "Title entered by hand, the file name is …; it stays on Replace File". My proposal, kept quiet: no colour, no badge, and nothing on titles that follow the file.
+- **"Title kept: entered by hand"**: after a Replace File (menu or drop) that leaves a row's title unchanged where the new name would have given another, that row's status line says so once, on every row of the track it applies to. It goes away with the next edit or undo. It is not stored.
+- Help: one sentence next to Replace File (the command, the ✎ and the Inspector line, and the Finder rename).
+
+### How to check
+
+- `cd TapeCore && swift test`: 259 tests, 12 skipped, 0 failures. Six are new in `SequenceFactsTests`:
+  - a master renamed on disk with the project closed (saved, renamed, opened): the untouched title is "Halo 32 Master", "Halo (live)" on the second row of the same track stays, and trims, fades, gap and note are unchanged;
+  - the same with the project open;
+  - a renamed pre-master changes no title;
+  - the command on 3 rows with one already matching: 2 change, the export name follows, and the project before restores both;
+  - the command is off when nothing would change;
+  - Replace File names the rows whose title it keeps.
+- With `TAPE_ROUNDTRIP` the six real projects on this Mac (fresh copies in `/tmp/tape-real151`) write back byte for byte.
+- `python3 scripts/selftest/make-sequence-media.py`, then `scripts/selftest.sh scripts/selftest/sequence-replace-title.txt 120`. The earlier part is as before. The new part:
+  - Replace File on row 1 keeps "Reprise" on row 3, with "status 'Title kept: entered by hand'"; after a gap edit the line is gone.
+  - `shell mv` of tape-seq-05 to tape-seq-05-v2 with the project open: row 2 becomes "tape-seq-05-v2" and "Reprise" stays.
+  - A renamed pre-master (tape-seq-06): no title changes.
+  - `sequence reopen mv …` renames the file while the document is closed: after opening, row 2 is "tape-seq-05" again and follows the file name.
+  - Use File Name as Title on rows 1 to 3 ("Mine", "tape-seq-05", "Reprise"): two change and one undo brings both back. With only row 2 selected it is "disabled".
+- New self-test parts: `sequence titlestate <row>` (the Inspector's line, the mark, "Title kept", whether the command is on), and `sequence reopen mv <from> <to>`.
+
+### Calls I made
+
+- "Title kept" is shown only where the replace would have given another title, not on rows whose entered title happens to equal the new name.
+- The mark is shown on any title that differs from the file name, including leftovers from before the title rule (your case of version 29 to 32): those count as entered, which is now visible.
+- Locate under another name follows the rule as before, but does not say "Title kept". The prompt asks for that line after Replace File only.
+
+### Version
+
+0.15.1. About shows "Version 0.15.1 (42)".
+
+## Sequence UI list from the first real album (0.15.2)
+
+Built on 0.15.1. Nothing staged or committed.
+
+### What works
+
+1. **No record strip in Sequence.** Input, channels, bit depth, file format, pre-roll, monitor and record are gone, and the top bar shrinks from 97 to 52 points. They come back in Single, Multi and Compare.
+2. **The toolbar in Sequence.**
+   - Split, Cut Out, the track popup and Only are hidden.
+   - **Match Loudness** takes the place of Split and Cut Out. It is a button that turns blue with "Match Loudness On" while on (as M and the menu do), and it is off in an empty sequence, as the menu is.
+   - **Export Pre-master…** takes the place of the track popup and Only.
+   - The Master | Pre-master | Clean switch stays where it was.
+3. **The export name is cut in the middle**, so its number and its version and suffix stay visible: "02-Maik Bluhm-Halo (A Very L…he Row At All)-premaster.wav" (`SequenceChecks.middleTruncated`).
+4. **True Peak column**: above 0 it shows the plus sign, "+0.4 dBTP"; 0 and below are as before (`SequenceChecks.truePeakText`).
+5. **Paste Titles** (Edit > Paste, Command V, with rows selected and no title field open):
+   - It asks first: "Set 12 titles?". More lines than rows: "The text has 14 lines for 12 rows; the last 2 lines are dropped." Fewer: "2 selected rows keep their titles."
+   - Empty lines are skipped, and one undo step restores all the titles.
+   - A pasted title counts as entered: it gets the ✎ and stays on Replace File, with "Title kept: entered by hand".
+6. **The limited-files check**, warn only, in the sheet's checks: "9 of 12 tracks peak at exactly -1.0 dBTP. They look limited. A pre-master is normally the version without the limiter."
+   - It runs on the files written as pre-masters, and on the cleans as a group of their own ("… clean versions peak at …"). It never runs on reference masters, and not on groups below 4 tracks.
+   - "Within 0.1 dB" is the largest group whose highest and lowest true peak are at most 0.1 dB apart; the value shown is its middle one.
+   - It uses the measurements the sheet has. A track not measured yet does not count toward the group.
+7. **Artist and Album at the top of the list**, edited in place with a click: Return confirms, Escape cancels, Tab goes from Artist to Album. Each confirmed change is one undo step, the same as in the Inspector.
+8. **The sheet never changes a note you wrote.** It offers text only into a note that is empty, or that is still exactly an offered text (the clean text, the reference sentence, or both). This replaces the step 3 decision that appended the reference sentence to any note. An offered text already in the note stays, so the stale-note warning works as before.
+
+### How to check
+
+- `cd TapeCore && swift test`: 264 tests, 12 skipped, 0 failures. Five are new:
+  - 9 of 12 pre-masters at -1.0 warn, 6 of 12 do not, 3 tracks are not checked, the cleans form their own group (+0.4 with the plus sign), and reference masters never warn;
+  - paste 12 lines onto 12 rows, onto 10 rows, and 10 lines onto 12 rows, with empty lines skipped and the sequence before as the one undo step;
+  - a pasted title stays through Replace File;
+  - a long export name keeps its start and its end;
+  - +0.4 dBTP shows the plus sign.
+
+  `testTheSheetOffersOnlyIntoAnEmptyOrOfferedNote…` replaces the step 3 test: a note of mine with both boxes on is unchanged, an empty note gets the offer, and an offered note gains the reference sentence.
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/sequence-ui-list.txt 600` (points 1, 2, 5, 7 and 8):
+  - `topbar` shows the top bar at height 97 with the record strip (device, channels, 16/24/32f, WAV/AIFF/CAF/FLAC, pre-roll, monitor) and the track popup in Single. In Sequence it is height 52 with the strip hidden, no track popup, and the version switch. Multi, Compare and Single show the strip again.
+  - Images `/tmp/tape-topbar-single.png`, `-sequence.png` and `-sequence-match-on.png` show Split, Cut Out and Only only in Single, and Match Loudness (blue when on) and Export Pre-master… only in Sequence. SwiftUI's own buttons are not AppKit views, so they show in the images, not in the text.
+  - The four pastes give the questions above; one undo brings the 12 file-name titles back; Cancel changes nothing; a pasted "Opening" stays through Replace File.
+  - Artist: click, type, Tab moves to Album; Return stores it; Escape on a typed "Not This" restores "Gate of Years".
+  - A stored "Mine. Please call me before you start." with the reference box on: "note: Mine. Please call me before you start."; with the note empty: "the offered text and the reference sentence".
+- `scripts/selftest/sequence-ui-screenshot.txt` writes the screenshot below (`/tmp/tape-sequence-0.15.2.png`).
+- Regressions with this build: `handover-step3-reference` as before. The one change is point 8: once "My own words for the engineer." is stored, turning the reference box on leaves it alone, where step 3 appended the sentence. `sequence-replace-title` as in 0.15.1.
+
+### Calls I made
+
+- Match Loudness sits where Split and Cut Out were, next to the transport, and Export Pre-master… where the track popup and Only were. The magnet button (disabled in Sequence) was not in the list and stays.
+- Match Loudness is a button with its own blue fill and "On" in its label. A toggle's tint shows only while the window is key, which was too easy to miss.
+- Paste Titles works with one line and one row too. The alert also says that pasted titles count as entered. A pasted line that is exactly the file's name counts as from the file, as a typed one does.
+- An offered note is completed, never emptied: the clean text stays when the clean box is off (that is what the stale-note warning is for), and a note holding only the reference sentence gains the clean text when cleans go out.
+- Artist and Album are drawn 15 pt, the artist semibold, the album in the secondary colour, in a 36 pt band above the column header.
+
+### Screenshot
+
+Sequence at the default window size (1400 × 860), with the Inspector shown. Row 2 is a pasted long title with its ✎, its export name cut in the middle, and the Inspector's "Entered by hand" with Use File Name. Row 3 shows "Title kept: entered by hand" after a Replace File. The top bar has no record strip.
+
+![Sequence 0.15.2](/tmp/tape-sequence-0.15.2.png)
+
+### Version
+
+0.15.2. About shows "Version 0.15.2 (42)".

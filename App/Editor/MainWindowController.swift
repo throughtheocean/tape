@@ -50,11 +50,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func buildLayout() {
         guard let window else { return }
-        let transport = NSHostingView(rootView: VStack(spacing: 0) {
-            RecordRow(editor: editor)
-            Divider().overlay(Color(nsColor: Theme.separator))
-            TransportPanel(editor: editor, document: tapeDocument).frame(height: 52)
-        }.background(Color.tapeChrome))
+        let transport = NSHostingView(rootView: TopBar(editor: editor, document: tapeDocument))
+        topBar = transport
         transport.sizingOptions = []
         let inspector = NSHostingView(rootView: InspectorPanel(editor: editor, document: tapeDocument))
         inspector.sizingOptions = []
@@ -92,6 +89,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.addSubview(inspector)
 
         let titlebar: CGFloat = 28
+        let transportHeight = transport.heightAnchor.constraint(equalToConstant: Self.transportHeight)
+        editor.$sequenceMode.removeDuplicates().sink { on in
+            transportHeight.constant = on ? Self.sequenceTransportHeight : Self.transportHeight
+        }.store(in: &subscriptions)
         let width = min(max(CGFloat(AppSettings.shared.inspectorWidth), Self.inspectorWidths.lowerBound),
                         Self.inspectorWidths.upperBound)
         let visible = AppSettings.shared.inspectorVisible
@@ -119,7 +120,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             transport.leadingAnchor.constraint(equalTo: sidebarLine.trailingAnchor),
             transport.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             transport.topAnchor.constraint(equalTo: content.topAnchor, constant: titlebar),
-            transport.heightAnchor.constraint(equalToConstant: Self.transportHeight),
+            transportHeight,
             timeline.leadingAnchor.constraint(equalTo: sidebarLine.trailingAnchor),
             timeline.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             timeline.topAnchor.constraint(equalTo: transport.bottomAnchor),
@@ -139,14 +140,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.addTitlebarAccessoryViewController(accessory)
     }
 
-    /// Record row (44), divider, transport (52).
+    /// Record row (44), divider, transport (52); in Sequence the transport alone.
     static let transportHeight: CGFloat = 97
+    static let sequenceTransportHeight: CGFloat = 52
     static let inspectorWidths: ClosedRange<CGFloat> = 260...520
 
     private let sidebar = NSView()
     private let sidebarLine = NSView()
     private let sidebarHandle = SidebarResizeHandle()
     private let sidebarButton = NSButton()
+    /// The record strip and transport, for the self-test.
+    private(set) var topBar: NSView?
+
+    /// The record strip, a divider and the transport; in Sequence the transport alone, since nothing records there.
+    private struct TopBar: View {
+        @ObservedObject var editor: EditorController
+        let document: TapeDocument
+
+        var body: some View {
+            VStack(spacing: 0) {
+                if !editor.sequenceMode {
+                    RecordRow(editor: editor)
+                    Divider().overlay(Color(nsColor: Theme.separator))
+                }
+                TransportPanel(editor: editor, document: document).frame(height: 52)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.tapeChrome)
+        }
+    }
     var sidebarToggle: NSButton { sidebarButton }
     private var inspectorView: NSView?
     private var sidebarWidth: NSLayoutConstraint!
@@ -931,8 +953,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func extendSequenceSelectionUp(_ sender: Any?) { editor.selectAdjacentSequenceRow(by: -1, extend: true) }
     @objc func extendSequenceSelectionDown(_ sender: Any?) { editor.selectAdjacentSequenceRow(by: 1, extend: true) }
     /// Menu items Version A to D carry the slot in their tag.
+    /// In the Sequence view the same keys move the version switch (Play Master, Pre-master, Clean).
     @objc func hearCompareVersion(_ sender: Any?) {
         guard let slot = (sender as? NSMenuItem)?.tag else { return }
+        if editor.sequenceMode { return playSequenceVersion(sender) }
         editor.selectCompareSlot(slot)
     }
     @objc func toggleOnlyTrack(_ sender: Any?) { editor.onlyTrack.toggle() }
@@ -1018,7 +1042,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         #selector(zoomSequenceEnd(_:)), #selector(toggleSideBreak(_:)), #selector(toggleMatchLoudness(_:)),
         #selector(replaceSequenceFile(_:)), #selector(showSequenceFileInFinder(_:)), #selector(toggleSequenceVersion(_:)),
         #selector(setSequencePremaster(_:)), #selector(removeSequencePremaster(_:)), #selector(addSequencePremasters(_:)),
-        #selector(alignSequencePremaster(_:)), #selector(confirmSequenceAlignment(_:)),
+        #selector(alignSequencePremaster(_:)), #selector(confirmSequenceAlignment(_:)), #selector(setSequenceClean(_:)),
+        #selector(removeSequenceClean(_:)), #selector(alignSequenceClean(_:)), #selector(playSequenceVersion(_:)),
+        #selector(useFileNameAsTitle(_:)),
     ]
     /// Region edits that act on tracks in the Sequence view.
     private static let sequenceEdits: Set<Selector> = [
@@ -1093,6 +1119,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.title = "Import Audio…"
             return true
         case #selector(hearCompareVersion(_:)):
+            item.title = "Hear Version \(EditorController.compareLetters[min(item.tag, EditorController.compareLetters.count - 1)])"
             item.state = editor.compare && editor.compareSlot == item.tag ? .on : .off
             return editor.compare && editor.compareTracks.indices.contains(item.tag)
         case #selector(toggleMagnetic(_:)):
@@ -1182,7 +1209,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return !editor.sequenceSelection.isEmpty
         case #selector(deselectAll(_:)):
             return window?.attachedSheet == nil && !(window?.firstResponder is NSText) && !editor.sequenceSelection.isEmpty
-        case #selector(hearCompareVersion(_:)), #selector(toggleOnlyTrack(_:)), #selector(toggleMagnetic(_:)),
+        case #selector(hearCompareVersion(_:)), #selector(playSequenceVersion(_:)):
+            guard SequenceVersion.allCases.indices.contains(item.tag) else { return false }
+            let version = SequenceVersion.allCases[item.tag]
+            item.title = "Play \(version.title)"
+            item.state = editor.sequenceVersion == version ? .on : .off
+            return !editingText
+        case #selector(toggleOnlyTrack(_:)), #selector(toggleMagnetic(_:)),
              #selector(cycleLaneHeight(_:)), #selector(toggleExpandTrack(_:)), #selector(removeTrack(_:)),
              #selector(showProcess(_:)), #selector(deleteRegionsLeavingGap(_:)):
             return false
@@ -1219,31 +1252,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return !editingText && !editor.sequence.entries.isEmpty
         case #selector(replaceSequenceFile(_:)):
             let e = editor.singleSelectedEntry
-            if editor.sequenceVersion == .premaster {
-                let missing = e.map { tapeDocument.isPremasterMissing($0) } == true
-                item.title = e?.premaster == nil ? "Set Pre-master…" : missing ? "Locate Pre-master…" : "Replace Pre-master…"
+            let v = editor.sequenceVersion
+            if v != .master {
+                let missing = e.map { tapeDocument.isMissing($0, v) } == true
+                item.title = e?.source(v) == nil ? "Set \(v.title)…" : missing ? "Locate \(v.title)…" : "Replace \(v.title)…"
             } else {
                 let missing = e.map { tapeDocument.isMissing($0) } == true
                 item.title = missing ? "Locate Master…" : "Replace Master…"
             }
             return e != nil && window?.attachedSheet == nil
         case #selector(toggleSequenceVersion(_:)):
-            item.state = editor.sequenceVersion == .premaster ? .on : .off
+            let back = editor.previousSequenceVersion != editor.sequenceVersion ? editor.previousSequenceVersion
+                : editor.sequenceVersion == .master ? .premaster : .master
+            item.title = "Switch Back to \(back.title)"
+            item.state = .off
             return !editingText
-        case #selector(setSequencePremaster(_:)):
+        case #selector(setSequencePremaster(_:)), #selector(setSequenceClean(_:)):
+            let v: SequenceVersion = item.action == #selector(setSequenceClean(_:)) ? .clean : .premaster
             let e = editor.singleSelectedEntry
-            item.title = e?.premaster == nil ? "Set Pre-master…" : "Replace Pre-master…"
+            item.title = e?.source(v) == nil ? "Set \(v.title)…" : "Replace \(v.title)…"
             return e != nil && window?.attachedSheet == nil
         case #selector(removeSequencePremaster(_:)):
             return !editingText && editor.selectedSequenceEntries.contains { $0.premaster != nil }
+        case #selector(removeSequenceClean(_:)):
+            return !editingText && editor.selectedSequenceEntries.contains { $0.clean != nil }
+        case #selector(paste(_:)):
+            return editor.sequenceMode && !editingText && window?.attachedSheet == nil
+                && NSPasteboard.general.string(forType: .string).map { editor.pasteTitles($0) != nil } == true
+        case #selector(useFileNameAsTitle(_:)):
+            return !editingText && !editor.rowsToRetitle(editor.sequenceSelection).isEmpty
         case #selector(addSequencePremasters(_:)):
             return !editor.sequence.entries.isEmpty && window?.attachedSheet == nil
-        case #selector(alignSequencePremaster(_:)):
+        case #selector(alignSequencePremaster(_:)), #selector(alignSequenceClean(_:)):
+            let v: SequenceVersion = item.action == #selector(alignSequenceClean(_:)) ? .clean : .premaster
             let e = editor.singleSelectedEntry
-            return e.map { tapeDocument.currentPremaster($0) != nil && !tapeDocument.isPremasterMissing($0) } == true
+            return e.map { tapeDocument.currentFile($0, v) != nil && !tapeDocument.isMissing($0, v) } == true
                 && window?.attachedSheet == nil
         case #selector(confirmSequenceAlignment(_:)):
-            return !editingText && editor.selectedSequenceEntries.contains { tapeDocument.needsCheck($0) }
+            return !editingText && editor.selectedSequenceEntries.contains { !tapeDocument.versionsNeedingCheck($0).isEmpty }
         case #selector(showSequenceFileInFinder(_:)):
             return editor.singleSelectedEntry.map { !tapeDocument.isMissing($0) } == true
         case #selector(showExport(_:)):

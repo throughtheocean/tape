@@ -23,16 +23,25 @@ public struct PremasterOptions: Codable, Equatable, Sendable {
     public var gapMode: GapMode
     public var trackPattern: String
     public var sidePattern: String
+    /// "Include clean versions". Not remembered: the sheet starts with it on whenever a row has a clean.
+    public var includeClean: Bool
+    /// "Include my masters as reference": off until turned on, and remembered.
+    public var includeReference: Bool
 
     public init(tracks: Bool = true, sides: Bool = true, numberBySide: Bool = true, gapMode: GapMode = .tracklistOnly,
-                trackPattern: String = PremasterNaming.trackPattern, sidePattern: String = PremasterNaming.sidePattern) {
+                trackPattern: String = PremasterNaming.trackPattern, sidePattern: String = PremasterNaming.sidePattern,
+                includeClean: Bool = true, includeReference: Bool = false) {
         self.tracks = tracks
         self.sides = sides
         self.numberBySide = numberBySide
         self.gapMode = gapMode
         self.trackPattern = trackPattern
         self.sidePattern = sidePattern
+        self.includeClean = includeClean
+        self.includeReference = includeReference
     }
+
+    private enum CodingKeys: String, CodingKey { case tracks, sides, numberBySide, gapMode, trackPattern, sidePattern, includeReference }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +52,21 @@ public struct PremasterOptions: Codable, Equatable, Sendable {
         gapMode = (try? c.decodeIfPresent(GapMode.self, forKey: .gapMode)) ?? d.gapMode
         trackPattern = try c.decodeIfPresent(String.self, forKey: .trackPattern) ?? d.trackPattern
         sidePattern = try c.decodeIfPresent(String.self, forKey: .sidePattern) ?? d.sidePattern
+        if trackPattern == PremasterNaming.oldTrackPattern { trackPattern = PremasterNaming.trackPattern }
+        if sidePattern == PremasterNaming.oldSidePattern { sidePattern = PremasterNaming.sidePattern }
+        includeClean = d.includeClean
+        includeReference = try c.decodeIfPresent(Bool.self, forKey: .includeReference) ?? d.includeReference
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(tracks, forKey: .tracks)
+        try c.encode(sides, forKey: .sides)
+        try c.encode(numberBySide, forKey: .numberBySide)
+        try c.encode(gapMode, forKey: .gapMode)
+        try c.encode(trackPattern, forKey: .trackPattern)
+        try c.encode(sidePattern, forKey: .sidePattern)
+        try c.encode(includeReference, forKey: .includeReference)
     }
 }
 
@@ -205,10 +229,26 @@ public enum PremasterExportRow: Sendable {
     case blocked(String)
 }
 
+/// The clean versions (or reference masters) an export of pre-masters may include. `row` is nil for a row without a
+/// clean: such a row never blocks, the sheet lists it.
+public struct PremasterVersionSource {
+    public var row: (SequenceEntry) -> PremasterExportRow?
+    public var measurement: (SequenceEntry) -> SequenceMeasurement?
+    public var changed: (SequenceEntry) -> Bool
+
+    public init(row: @escaping (SequenceEntry) -> PremasterExportRow?,
+                measurement: @escaping (SequenceEntry) -> SequenceMeasurement? = { _ in nil },
+                changed: @escaping (SequenceEntry) -> Bool = { _ in false }) {
+        self.row = row
+        self.measurement = measurement
+        self.changed = changed
+    }
+}
+
 /// One track file of a pre-master export and what the tracklist and reference say about it.
 public struct PremasterTrack: Sendable {
     public var entry: SequenceEntry
-    /// What is written: the master's played part, or the pre-master's placed through the offset.
+    /// What is written: the master's played part, or the pre-master's (or clean's) placed through the offset.
     public var take: SequenceTake
     /// The master as it is now (also when the pre-master is written).
     public var master: SequenceFile
@@ -230,9 +270,14 @@ public struct PremasterTrack: Sendable {
     /// Whether it is the last track of its side.
     public var lastOfSide: Bool
     public var measurement: SequenceMeasurement?
+    /// The master written into `reference-masters/`, for reference only.
+    public var isReference = false
 
     public var rate: Double { file.sampleRate }
     public var length: Int64 { range.length }
+    public var version: SequenceVersion { take.version }
+    /// "Pre-master", "Clean", "Reference master" (or "Master" in an export of masters).
+    public var versionTitle: String { isReference ? "Reference master" : version.title }
 }
 
 public struct PremasterSide: Sendable {
@@ -240,7 +285,7 @@ public struct PremasterSide: Sendable {
     /// With ".wav".
     public var fileName: String
     public var tracks: [PremasterTrack]
-    /// Why its file is not written (its tracks differ in format); nil when it is.
+    /// Why its file is not written (its tracks differ in format, or a clean side misses a clean); nil when it is.
     public var blockedReason: String?
     public var rate: Double { tracks.first?.rate ?? 48000 }
     /// Tracks and the gaps between them, frames of the file.
@@ -261,6 +306,19 @@ public struct PremasterPlan: Sendable {
     public var tracks: [PremasterTrack]
     /// Side files to write or to report as blocked; empty when sides are off or there are no breaks.
     public var sides: [PremasterSide]
+    /// Whether any row has a clean: the sheet then offers "Include clean versions".
+    public var hasClean: Bool = false
+    /// The clean files written next to the pre-masters, in list order; empty unless clean versions are included.
+    public var cleans: [PremasterTrack] = []
+    /// Clean side files to write or to report as skipped, as `sides`.
+    public var cleanSides: [PremasterSide] = []
+    /// "A3 Title" of each row without a clean, when clean versions are included. Never blocks.
+    public var withoutClean: [String] = []
+    /// The masters written as reference, one per track, in list order; empty unless included.
+    public var references: [PremasterTrack] = []
+    public var includesReference = false
+    /// The note printed at the top of the tracklist.
+    public var engineerNote: String = ""
     /// The checks' findings for the sheet.
     public var issues: [SequenceIssue]
     /// Names that two or more files would share, with whose they are.
@@ -270,21 +328,28 @@ public struct PremasterPlan: Sendable {
 
     public var canExport: Bool { blockers.isEmpty }
     public var writesTracks: Bool { options.tracks }
+    public var includesClean: Bool { hasClean && options.includeClean && version == .premaster }
     public var writtenSides: [PremasterSide] { sides.filter { $0.blockedReason == nil } }
+    public var writtenCleanSides: [PremasterSide] { cleanSides.filter { $0.blockedReason == nil } }
+    public func clean(of t: PremasterTrack) -> PremasterTrack? { cleans.first { $0.entry.id == t.entry.id } }
+    public func reference(of t: PremasterTrack) -> PremasterTrack? { references.first { $0.entry.id == t.entry.id } }
 
     /// `file`, `missing`, `changed` and `measurement` describe the masters. With `premaster` (when any row has one)
     /// every row exports its pre-master take; a row that cannot blocks the export with its reason, and `measurement`,
-    /// `changed` and the checks are then about the pre-masters.
+    /// `changed` and the checks are then about the pre-masters. With `clean` and "Include clean versions" on, each row
+    /// with a clean also writes it, with the same range, trims and fades; a clean that cannot blocks, a row without
+    /// one does not.
     public static func make(_ sequence: TapeSequence, options: PremasterOptions, timeline: SequenceTimeline?,
                             file: (SequenceEntry) -> SequenceFile, missing: (SequenceEntry) -> Bool,
                             changed: (SequenceEntry) -> Bool = { _ in false },
                             measurement: (SequenceEntry) -> SequenceMeasurement?,
-                            premaster: ((SequenceEntry) -> PremasterExportRow)? = nil, date: Date = Date()) -> PremasterPlan {
+                            premaster: ((SequenceEntry) -> PremasterExportRow)? = nil,
+                            clean: PremasterVersionSource? = nil, reference: PremasterVersionSource? = nil,
+                            date: Date = Date()) -> PremasterPlan {
         let sided = sequence.isSided
         let sideNumbers = sequence.numbers(bySide: true)
         let plainNumbers = sequence.numbers(bySide: false)
         let letters = sequence.sideLetters
-        var tracks: [PremasterTrack] = []
         let entries = sequence.entries
         var takes: [UUID: SequenceTake] = [:]
         var blockedRows: [UUID: String] = [:]
@@ -297,68 +362,173 @@ public struct PremasterPlan: Sendable {
             case nil: takes[e.id] = .master(e, file: file(e))
             }
         }
+        let cleanRows: [UUID: PremasterExportRow] = premaster == nil ? [:]
+            : Dictionary(entries.compactMap { e in clean?.row(e).map { (e.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        let hasClean = !cleanRows.isEmpty
+        let includesClean = hasClean && options.includeClean
+        var cleanTakes: [UUID: SequenceTake] = [:]
+        var blockedCleans: [UUID: String] = [:]
+        if includesClean {
+            for (id, row) in cleanRows {
+                switch row {
+                case let .take(t): cleanTakes[id] = t
+                case let .blocked(why): blockedCleans[id] = why
+                }
+            }
+        }
         let exported: (SequenceEntry) -> SequenceFile = { takes[$0.id]?.file ?? file($0) }
+        // Reference masters: the master's own take, never in place of a pre-master, so only beside pre-masters.
+        let includesReference = premaster != nil && options.includeReference && reference != nil
+        var referenceTakes: [UUID: SequenceTake] = [:]
+        var blockedReferences: [UUID: String] = [:]
+        if includesReference, let reference {
+            for e in entries {
+                switch reference.row(e) {
+                case let .take(t)?: referenceTakes[e.id] = t
+                case let .blocked(why)?: blockedReferences[e.id] = why
+                case nil: break
+                }
+            }
+        }
+
+        func track(_ e: SequenceEntry, _ take: SequenceTake, side: String, last: Bool, start: Int64,
+                   measured: SequenceMeasurement?, isReference: Bool = false) -> PremasterTrack {
+            let f = take.file
+            let gap = e.id == entries.last?.id ? 0 : Int64((max(0, e.gap) * f.sampleRate).rounded())
+            let number = (sided ? sideNumbers[e.id] : plainNumbers[e.id]) ?? ""
+            let nameNumber = (sided && options.numberBySide ? sideNumbers[e.id] : plainNumbers[e.id]) ?? ""
+            let name = PremasterNaming.name(options.trackPattern, version: take.version, reference: isReference, nr: nameNumber,
+                                            artist: sequence.artist, album: sequence.album, title: e.title,
+                                            side: letters[e.id] ?? "") + ".wav"
+            return PremasterTrack(entry: e, take: take, master: file(e), file: f, number: number, nameNumber: nameNumber,
+                                  side: sided ? side : "", fileName: name, range: take.range, gapFrames: gap,
+                                  startWithinSide: start, lastOfSide: last, measurement: measured, isReference: isReference)
+        }
+        var tracks: [PremasterTrack] = []
+        var cleans: [PremasterTrack] = []
+        var references: [PremasterTrack] = []
         for side in sequence.sides {
-            var start: Int64 = 0
+            // Starts count in seconds over every track of the side, so a track after one at another rate, or a
+            // clean after a track without one, is placed where it is heard.
+            var start = 0.0, cleanStart = 0.0
             for (i, id) in side.entryIDs.enumerated() {
                 guard let e = sequence.entry(id), let take = takes[id] else { continue }
-                let f = take.file
-                let range = take.range
-                let isLast = e.id == entries.last?.id
-                let gap = isLast ? 0 : Int64((max(0, e.gap) * f.sampleRate).rounded())
-                let number = (sided ? sideNumbers[id] : plainNumbers[id]) ?? ""
-                let nameNumber = (sided && options.numberBySide ? sideNumbers[id] : plainNumbers[id]) ?? ""
-                let name = PremasterNaming.name(options.trackPattern, nr: nameNumber, artist: sequence.artist,
-                                                album: sequence.album, title: e.title, side: letters[id] ?? "") + ".wav"
-                tracks.append(PremasterTrack(entry: e, take: take, master: file(e), file: f, number: number, nameNumber: nameNumber,
-                                             side: sided ? side.letter : "", fileName: name, range: range, gapFrames: gap,
-                                             startWithinSide: start, lastOfSide: i == side.entryIDs.count - 1,
-                                             measurement: blockedRows[id] == nil ? measurement(e) : nil))
-                start += range.length + gap
+                let last = i == side.entryIDs.count - 1
+                let t = track(e, take, side: side.letter, last: last, start: Int64((start * take.file.sampleRate).rounded()),
+                              measured: blockedRows[id] == nil ? measurement(e) : nil)
+                tracks.append(t)
+                if let rt = referenceTakes[id] {
+                    references.append(track(e, rt, side: side.letter, last: last, start: Int64((start * rt.file.sampleRate).rounded()),
+                                            measured: reference?.measurement(e), isReference: true))
+                }
+                start += Double(t.length + t.gapFrames) / t.rate
+                if let ct = cleanTakes[id] {
+                    let c = track(e, ct, side: side.letter, last: last, start: Int64((cleanStart * ct.file.sampleRate).rounded()),
+                                  measured: clean?.measurement(e))
+                    cleans.append(c)
+                    cleanStart += Double(c.length + c.gapFrames) / c.rate
+                } else {
+                    cleanStart += Double(t.length + t.gapFrames) / t.rate
+                }
             }
         }
         let isPremaster = premaster != nil
         let unusable: (SequenceEntry) -> Bool = { isPremaster ? blockedRows[$0.id] != nil : missing($0) }
         var sides: [PremasterSide] = []
+        var cleanSides: [PremasterSide] = []
         if sided && options.sides {
             let formatIssues = SequenceChecks.sideFormatIssues(sequence, file: exported, missing: unusable)
+            let cleanFormatIssues = SequenceChecks.sideFormatIssues(sequence, file: { cleanTakes[$0.id]?.file ?? file($0) },
+                                                                    missing: { cleanTakes[$0.id] == nil })
+            func sideFormat(_ issues: [SequenceIssue], _ letter: String) -> String? {
+                issues.first { if case let .sideFormats(s, _) = $0.kind { return s == letter }; return false }?.text
+            }
             for side in sequence.sides {
-                let name = PremasterNaming.name(options.sidePattern, artist: sequence.artist, album: sequence.album,
-                                                side: side.letter) + ".wav"
-                let blocked = formatIssues.first { if case let .sideFormats(s, _) = $0.kind { return s == side.letter }; return false }
+                let name = PremasterNaming.name(options.sidePattern, version: isPremaster ? .premaster : .master,
+                                                artist: sequence.artist, album: sequence.album, side: side.letter) + ".wav"
                 sides.append(PremasterSide(letter: side.letter, fileName: name,
                                            tracks: tracks.filter { side.entryIDs.contains($0.entry.id) },
-                                           blockedReason: blocked?.text))
+                                           blockedReason: sideFormat(formatIssues, side.letter)))
+                guard includesClean else { continue }
+                let cleanName = PremasterNaming.name(options.sidePattern, version: .clean, artist: sequence.artist,
+                                                     album: sequence.album, side: side.letter) + ".wav"
+                let onSide = side.entryIDs.compactMap { sequence.entry($0) }
+                let lacking = onSide.filter { cleanRows[$0.id] == nil }
+                let held = onSide.filter { blockedCleans[$0.id] != nil }
+                func names(_ es: [SequenceEntry]) -> String { es.map { "\(sideNumbers[$0.id] ?? "") \($0.title)" }.joined(separator: ", ") }
+                var reason = sideFormat(cleanFormatIssues, side.letter).map { "Clean " + $0.prefix(1).lowercased() + $0.dropFirst() }
+                if !lacking.isEmpty {
+                    reason = "Side \(side.letter) gets no clean side file: \(names(lacking))"
+                        + (lacking.count == 1 ? " has" : " have") + " no clean version"
+                } else if !held.isEmpty {
+                    reason = "Side \(side.letter) gets no clean side file until the clean of \(names(held)) can go out"
+                }
+                cleanSides.append(PremasterSide(letter: side.letter, fileName: cleanName,
+                                                tracks: cleans.filter { side.entryIDs.contains($0.entry.id) }, blockedReason: reason))
             }
         }
         var issues = SequenceChecks.run(sequence, timeline: timeline, file: exported,
                                         measurement: { blockedRows[$0.id] == nil ? measurement($0) : nil }, missing: unusable,
                                         changed: changed, coverage: { takes[$0.id]?.coverageWarnings ?? [] })
+        if includesClean, let clean {
+            // The same checks on the clean files, each finding marked as the clean's. Sides are judged above.
+            let found = SequenceChecks.run(sequence, timeline: nil, file: { cleanTakes[$0.id]?.file ?? file($0) },
+                                           measurement: { cleanTakes[$0.id] == nil ? nil : clean.measurement($0) },
+                                           missing: { cleanTakes[$0.id] == nil }, changed: clean.changed,
+                                           coverage: { cleanTakes[$0.id]?.coverageWarnings ?? [] })
+            for var issue in found {
+                switch issue.kind {
+                case .missingFile, .sideFormats, .sideOverTarget: continue
+                case .mixedFormats: issue.text = "Clean versions: " + issue.text.prefix(1).lowercased() + issue.text.dropFirst()
+                default:
+                    if let id = issue.entryID, let e = sequence.entry(id) {
+                        issue.text = "\(sideNumbers[id] ?? "") \(e.title), clean: \(issue.detail)"
+                    }
+                }
+                issues.append(issue)
+            }
+        }
         var blockers: [String] = []
         if premaster == nil {
             for e in entries where missing(e) { blockers.append("\(sideNumbers[e.id] ?? "") \(e.title): file missing (\(e.file.path))") }
         } else {
             // The blocked rows say why themselves; a check's "file missing" would name the master.
             issues.removeAll { $0.kind == .missingFile }
-            for e in entries { if let why = blockedRows[e.id] { blockers.append("\(sideNumbers[e.id] ?? "") \(e.title): \(why)") } }
+            for e in entries {
+                if let why = blockedRows[e.id] { blockers.append("\(sideNumbers[e.id] ?? "") \(e.title): \(why)") }
+                if let why = blockedCleans[e.id] { blockers.append("\(sideNumbers[e.id] ?? "") \(e.title): \(why)") }
+                if let why = blockedReferences[e.id] { blockers.append("\(sideNumbers[e.id] ?? "") \(e.title): \(why)") }
+            }
         }
+        let withoutClean = includesClean
+            ? entries.filter { cleanRows[$0.id] == nil }.map { "\(sideNumbers[$0.id] ?? "") \($0.title)" } : []
         var duplicates: [String] = []
-        func clashes(_ names: [(String, String)], _ kind: String) {
+        func clashes(_ names: [(String, String)]) {
             let groups = Dictionary(grouping: names) { $0.0.lowercased() }
             for (_, group) in groups.sorted(by: { $0.key < $1.key }) where group.count > 1 {
                 duplicates.append("\(group[0].0) would be written by \(group.map(\.1).joined(separator: ", "))")
             }
         }
-        if options.tracks { clashes(tracks.map { ($0.fileName, "\($0.number) \($0.entry.title)") }, "track") }
-        if !sides.isEmpty { clashes(sides.map { ($0.fileName, "side \($0.letter)") }, "side") }
+        if options.tracks {
+            clashes(tracks.map { ($0.fileName, "\($0.number) \($0.entry.title)") }
+                    + cleans.map { ($0.fileName, "\($0.number) \($0.entry.title) (clean)") })
+        }
+        if includesReference {
+            clashes(references.map { ($0.fileName, "\($0.number) \($0.entry.title) (reference master)") })
+        }
+        if !sides.isEmpty {
+            clashes(sides.map { ($0.fileName, "side \($0.letter)") }
+                    + cleanSides.filter { $0.blockedReason == nil }.map { ($0.fileName, "side \($0.letter) (clean)") })
+        }
         blockers += duplicates.map { "Same name twice: \($0)" }
         if entries.isEmpty { blockers.append("The sequence has no tracks.") }
         if !options.tracks && (sides.isEmpty || !sides.contains { $0.blockedReason == nil }) {
             blockers.append(sided ? "Nothing to write: tracks are off and no side file can be written." : "Nothing to write: tracks are off.")
         }
         return PremasterPlan(options: options, artist: sequence.artist, album: sequence.album, date: date, sided: sided,
-                             version: premaster == nil ? .master : .premaster, tracks: tracks, sides: sides, issues: issues,
-                             duplicates: duplicates, blockers: blockers)
+                             version: premaster == nil ? .master : .premaster, tracks: tracks, sides: sides,
+                             hasClean: hasClean, cleans: cleans, cleanSides: cleanSides, withoutClean: withoutClean,
+                             references: references, includesReference: includesReference, engineerNote: sequence.engineerNote, issues: issues, duplicates: duplicates, blockers: blockers)
     }
 
     // MARK: Folder names
@@ -395,23 +565,39 @@ public struct PremasterPlan: Sendable {
     /// Every file the export writes, relative to the export folder, in order.
     public var fileList: [String] { files.map(\.path) }
 
-    /// Every file the export writes with the length it will have (nil for the tracklist).
+    /// Every file the export writes with the length it will have (nil for the tracklist). A track's clean follows
+    /// its pre-master, a side's clean its side.
     public var files: [(path: String, length: String?)] {
         var out: [(path: String, length: String?)] = [("\(deliveryName)/tracklist.txt", nil)]
+        func trackFile(_ t: PremasterTrack) -> (path: String, length: String?) {
+            let frames = t.length + (options.gapMode == .silenceAtEnd ? t.gapFrames : 0)
+            return ("\(deliveryName)/tracks/\(t.fileName)", Self.time(frames, rate: t.rate))
+        }
         if options.tracks {
-            out += tracks.map { t in
-                let frames = t.length + (options.gapMode == .silenceAtEnd ? t.gapFrames : 0)
-                return ("\(deliveryName)/tracks/\(t.fileName)", Self.time(frames, rate: t.rate))
+            for t in tracks {
+                out.append(trackFile(t))
+                if let c = clean(of: t) { out.append(trackFile(c)) }
             }
         }
-        out += writtenSides.map { ("\(deliveryName)/sides/\($0.fileName)", Self.time($0.length, rate: $0.rate)) }
+        for r in references {
+            let frames = r.length + (options.gapMode == .silenceAtEnd ? r.gapFrames : 0)
+            out.append(("\(deliveryName)/reference-masters/\(r.fileName)", Self.time(frames, rate: r.rate)))
+        }
+        for s in sides {
+            if s.blockedReason == nil { out.append(("\(deliveryName)/sides/\(s.fileName)", Self.time(s.length, rate: s.rate))) }
+            if let c = writtenCleanSides.first(where: { $0.letter == s.letter }) {
+                out.append(("\(deliveryName)/sides/\(c.fileName)", Self.time(c.length, rate: c.rate)))
+            }
+        }
         return out
     }
 
     /// Frames to write in all, for progress.
     public var totalFrames: Int64 {
-        (options.tracks ? tracks.reduce(0) { $0 + $1.length + (options.gapMode == .silenceAtEnd ? $1.gapFrames : 0) } : 0)
-            + writtenSides.reduce(0) { $0 + $1.length }
+        let gaps = options.gapMode == .silenceAtEnd
+        return (options.tracks ? (tracks + cleans).reduce(0) { $0 + $1.length + (gaps ? $1.gapFrames : 0) } : 0)
+            + references.reduce(0) { $0 + $1.length + (gaps ? $1.gapFrames : 0) }
+            + (writtenSides + writtenCleanSides).reduce(0) { $0 + $1.length }
     }
 }
 
@@ -419,6 +605,67 @@ public struct PremasterPlan: Sendable {
 
 extension PremasterPlan {
     static let headline = "Pre-master. No limiting, no normalising, no dither, no sample rate conversion applied on export."
+    static let cleanHeadline = "Pre-master and clean versions. No limiting, no normalising, no dither, no sample rate conversion "
+        + "applied on export."
+
+    static let sameLengthLine = "All files of a track start at the same moment and have the same length."
+    static let referenceLine = "reference-masters/ holds my own masters, for reference only."
+
+    /// What the sheet offers at the end of the note when reference masters go out.
+    public static let referenceNote = "The folder reference-masters holds my own masters. They are for reference only: this is "
+        + "where I took the record. Please master from the pre-master or clean files."
+
+    /// The note with what the sheet offers for these files: the clean text when cleans go out, the reference
+    /// sentence after it when reference masters go out. Only into a note that is empty or still exactly an offered
+    /// text; a note written or edited by the user comes back unchanged. An offered text already there stays (the
+    /// stale-note warning is for that).
+    public static func offeredNote(_ note: String, clean: Bool, reference: Bool) -> String {
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let both = cleanNote + "\n\n" + referenceNote
+        guard [cleanNote, referenceNote, both].contains(n) || n.isEmpty else { return note }
+        let withClean = clean || n == cleanNote || n == both, withReference = reference || n == referenceNote || n == both
+        let out = [withClean ? cleanNote : nil, withReference ? referenceNote : nil].compactMap { $0 }.joined(separator: "\n\n")
+        return out == n ? note : out
+    }
+
+    /// In the sheet, warn only: more than half of a group's tracks with the same true peak within 0.1 dB look
+    /// limited. Runs on the files written as pre-masters and, as their own group, on the clean files; never on
+    /// reference masters. No check below four tracks; tracks not measured yet count as not at that peak.
+    public var limitedWarnings: [String] {
+        [Self.limitedWarning(tracks, what: "tracks"), Self.limitedWarning(cleans, what: "clean versions")].compactMap { $0 }
+    }
+
+    static func limitedWarning(_ group: [PremasterTrack], what: String) -> String? {
+        guard group.count >= 4 else { return nil }
+        let peaks = group.compactMap(\.measurement?.truePeakDB).filter(\.isFinite).sorted()
+        var best = 0..<0, start = 0
+        for end in peaks.indices {
+            while peaks[end] - peaks[start] > 0.1 + 1e-9 { start += 1 }
+            if end + 1 - start > best.count { best = start..<(end + 1) }
+        }
+        guard best.count * 2 > group.count else { return nil }
+        let at = peaks[best.lowerBound + best.count / 2]
+        return "\(best.count) of \(group.count) \(what) peak at exactly \(String(format: at > 0.05 ? "%+.1f" : "%.1f", at)) dBTP. "
+            + "They look limited. A pre-master is normally the version without the limiter."
+    }
+
+    /// Above the Export button: a note that is still exactly what the sheet offered and describes files the export
+    /// does not write. A note edited by hand is the user's and gets none.
+    public static func staleNoteWarnings(_ note: String, includesClean: Bool, includesReference: Bool) -> [String] {
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let both = cleanNote + "\n\n" + referenceNote
+        let mentionsClean = n == cleanNote || n == both
+        let mentionsReference = n == referenceNote || n == both
+        var out: [String] = []
+        if mentionsClean && !includesClean { out.append("The note mentions clean versions, but none are exported.") }
+        if mentionsReference && !includesReference { out.append("The note mentions reference masters, but none are exported.") }
+        return out
+    }
+
+    /// What the sheet offers as the note when clean versions go out and the sequence has none yet.
+    public static let cleanNote = "Two versions per track where available. Pre-master: with my master bus chain (compressor and EQ), "
+        + "no limiter. Clean: the same take without the master bus chain. Same start, length and fades. Please use whichever you "
+        + "prefer per track."
 
     public static func time(_ frames: Int64, rate: Double) -> String {
         let ms = Int64((Double(frames) / max(rate, 1) * 1000).rounded())
@@ -445,41 +692,65 @@ extension PremasterPlan {
         }
     }
 
-    /// tracklist.txt, for the engineer.
+    /// tracklist.txt, for the engineer. With clean versions, each track has a second line for its clean file, with
+    /// its own levels, or "no clean version".
     public func tracklist() -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
-        var lines = [Self.headline, "", "Artist:  \(artist)", "Album:   \(album)", "Date:    \(df.string(from: date))", ""]
-        let header = ["Nr", "Title", "File", "Length", "Gap after", "Start in side", "Format", "Sample peak", "True peak", "Loudness", "Note"]
+        var lines: [String] = []
+        let note = engineerNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { lines += ["Note to the engineer", ""] + note.components(separatedBy: .newlines) + [""] }
+        lines.append(includesClean ? Self.cleanHeadline : Self.headline)
+        if includesClean || includesReference { lines.append(Self.sameLengthLine) }
+        if includesReference { lines.append(Self.referenceLine) }
+        lines += ["", "Artist:  \(artist)", "Album:   \(album)", "Date:    \(df.string(from: date))", ""]
+        let withVersion = includesClean || includesReference
+        var header = ["Nr", "Title", "File", "Length", "Gap after", "Start in side", "Format", "Sample peak", "True peak", "Loudness", "Note"]
+        if withVersion { header.insert("Version", at: 2) }
+        let right = Set(["Length", "Gap after", "Start in side", "Sample peak", "True peak", "Loudness"].compactMap { header.firstIndex(of: $0) })
         var groups: [(String, [PremasterTrack])] = []
         for t in tracks {
             let title = sided ? "Side \(t.side)" : "Tracks"
             if groups.last?.0 == title { groups[groups.count - 1].1.append(t) } else { groups.append((title, [t])) }
+        }
+        func cells(_ t: PremasterTrack, first: Bool) -> [String] {
+            let m = t.measurement
+            let fileName: String = options.tracks ? t.fileName : "–"
+            let gap: String = t.lastOfSide && sided ? "–" : String(format: "%.1f s", Double(t.gapFrames) / t.rate)
+            let shownName = t.isReference ? "reference-masters/" + t.fileName : fileName
+            var row: [String] = [first ? t.number : "", first ? t.entry.title : "", shownName, Self.time(t.length, rate: t.rate), gap]
+            if withVersion { row.insert(t.versionTitle, at: 2) }
+            row.append(Self.time(t.startWithinSide, rate: t.rate))
+            row.append(SequenceChecks.fullFormatText(t.file))
+            row.append(Self.db(m?.samplePeakDB, "dBFS"))
+            row.append(Self.db(m?.truePeakDB, "dBTP"))
+            row.append(Self.db(m?.integratedLUFS, "LUFS"))
+            row.append(t.isReference ? "reference only" : first ? t.entry.note : "")
+            return row
         }
         var rows: [[String]] = [header]
         var groupRows: [(title: String, range: Range<Int>, total: String)] = []
         for (title, group) in groups {
             let start = rows.count
             for t in group {
-                let m = t.measurement
-                let fileName: String = options.tracks ? t.fileName : "–"
-                let gap: String = t.lastOfSide && sided ? "–" : String(format: "%.1f s", Double(t.gapFrames) / t.rate)
-                var row: [String] = [t.number, t.entry.title, fileName, Self.time(t.length, rate: t.rate), gap]
-                row.append(Self.time(t.startWithinSide, rate: t.rate))
-                row.append(SequenceChecks.fullFormatText(t.file))
-                row.append(Self.db(m?.samplePeakDB, "dBFS"))
-                row.append(Self.db(m?.truePeakDB, "dBTP"))
-                row.append(Self.db(m?.integratedLUFS, "LUFS"))
-                row.append(t.entry.note)
-                rows.append(row)
+                rows.append(cells(t, first: true))
+                if let c = clean(of: t) {
+                    rows.append(cells(c, first: false))
+                } else if includesClean {
+                    var row = [String](repeating: "", count: header.count)
+                    row[2] = SequenceVersion.clean.title
+                    row[3] = "no clean version"
+                    rows.append(row)
+                }
+                if let r = reference(of: t) { rows.append(cells(r, first: false)) }
             }
             let length = group.enumerated().reduce(Int64(0)) { s, t in s + t.element.length + (t.offset < group.count - 1 ? t.element.gapFrames : 0) }
             let rate = group.first?.rate ?? 48000
             groupRows.append((title, start..<rows.count,
                               "\(title) total: \(Self.time(length, rate: rate)), \(group.count) track\(group.count == 1 ? "" : "s"), gaps inside included"))
         }
-        let formatted = Self.table(rows, right: [3, 4, 5, 7, 8, 9])
+        let formatted = Self.table(rows, right: right)
         for g in groupRows {
             lines.append(g.title)
             lines.append(formatted[0])
@@ -488,11 +759,19 @@ extension PremasterPlan {
             lines.append(g.total)
             lines.append("")
         }
-        if !writtenSides.isEmpty || sides.contains(where: { $0.blockedReason != nil }) {
+        if !sides.isEmpty && (!writtenSides.isEmpty || sides.contains(where: { $0.blockedReason != nil }) || !cleanSides.isEmpty) {
             lines.append("Side files")
             for s in sides {
                 lines.append(s.blockedReason == nil ? "  \(s.letter)  \(s.fileName)  \(Self.time(s.length, rate: s.rate))"
                              : "  \(s.letter)  not written: its tracks differ in format")
+                guard let c = cleanSides.first(where: { $0.letter == s.letter }) else { continue }
+                if c.blockedReason == nil {
+                    lines.append("  \(c.letter)  \(c.fileName)  \(Self.time(c.length, rate: c.rate))")
+                } else {
+                    let missing = c.tracks.count < s.tracks.count
+                    lines.append("  \(c.letter)  no clean side file: " + (missing ? "not every track of the side has a clean version"
+                                                                            : "its clean versions differ in format"))
+                }
             }
             lines.append("")
         }
@@ -531,12 +810,10 @@ extension PremasterPlan {
             }
             let (fi, fo) = t.take.fadeLengths
             var out = ["\(indent)Track:       \(t.number) \(t.entry.title)"]
-            if t.take.version == .premaster, let p = t.entry.premaster {
-                let mrate = max(t.master.sampleRate, 1)
-                let played = t.entry.playedRange(frameCount: t.master.frameCount)
-                out.append("\(indent)Exported:    the pre-master")
-                out += describe(t.file, "Pre-master:  ", indent: indent)
-                out += describe(t.master, "Master:      ", indent: indent)
+            func placed(_ take: SequenceTake, _ p: PremasterSource, label: String) -> [String] {
+                let rate = take.file.sampleRate
+                let word = take.version.word
+                var out = describe(take.file, label, indent: indent)
                 var offset = String(format: "%+.5f s", p.offset ?? 0)
                 if p.setByHand {
                     offset += ", set by hand"
@@ -546,16 +823,35 @@ extension PremasterPlan {
                         offset += String(format: "; %+.5f s fit almost as well, this one was confirmed by ear", c.other)
                     }
                 }
-                out.append("\(indent)Offset:      \(offset): the master's first sample lies there in the pre-master")
-                out.append("\(indent)Master trim: \(Self.time(played.start, rate: mrate)) to \(Self.time(played.end, rate: mrate)) "
-                           + "(samples \(played.start) to \(played.end) of the master)")
-                out.append("\(indent)Range:       \(Self.time(t.range.start, rate: rate)) to \(Self.time(t.range.end, rate: rate)) "
-                           + "(samples \(t.range.start) to \(t.range.end) of the pre-master)")
-                for w in t.take.coverageWarnings { out.append("\(indent)Short:       \(w)") }
+                out.append("\(indent)Offset:      \(offset): the master's first sample lies there in the \(word)")
+                out.append("\(indent)Range:       \(Self.time(take.range.start, rate: rate)) to \(Self.time(take.range.end, rate: rate)) "
+                           + "(samples \(take.range.start) to \(take.range.end) of the \(word))")
+                for w in take.coverageWarnings { out.append("\(indent)Short:       \(w)") }
                 if let d = p.difference, d.differs, d.confirmed {
                     let spans = d.spans.map { String(format: "%.2f to %.2f s", $0.start, $0.end) }.joined(separator: ", ")
                     out.append("\(indent)Differs:     \(d.place) of the master (\(spans))\(d.toEnd ? ", probably a different edit" : ""); "
                                + "heard and confirmed for these two files")
+                }
+                return out
+            }
+            if t.take.version == .premaster, let p = t.entry.premaster {
+                let mrate = max(t.master.sampleRate, 1)
+                let played = t.entry.playedRange(frameCount: t.master.frameCount)
+                out.append("\(indent)Exported:    the pre-master" + (clean(of: t) != nil ? " and the clean" : ""))
+                out += describe(t.master, "Master:      ", indent: indent)
+                out.append("\(indent)Master trim: \(Self.time(played.start, rate: mrate)) to \(Self.time(played.end, rate: mrate)) "
+                           + "(samples \(played.start) to \(played.end) of the master)")
+                out += placed(t.take, p, label: "Pre-master:  ")
+                if let c = clean(of: t), let cp = t.entry.clean {
+                    if options.tracks { out.append("\(indent)Clean file:  tracks/\(c.fileName)") }
+                    out += placed(c.take, cp, label: "Clean:       ")
+                    out.append("\(indent)Clean length: \(Self.time(c.length, rate: c.rate)) (\(c.length) samples)")
+                } else if includesClean {
+                    out.append("\(indent)Clean:       no clean version")
+                }
+                if let r = reference(of: t) {
+                    out.append("\(indent)Reference:   reference-masters/\(r.fileName): the master as the row plays it, for reference only")
+                    out.append("\(indent)Reference length: \(Self.time(r.length, rate: r.rate)) (\(r.length) samples of the master)")
                 }
             } else {
                 out += describe(t.file, "Source:      ", indent: indent)
@@ -588,6 +884,16 @@ extension PremasterPlan {
                 lines.append("")
             }
         }
+        for c in writtenCleanSides {
+            lines.append("sides/\(c.fileName)")
+            lines.append("    Length:      \(Self.time(c.length, rate: c.rate)) (\(c.length) samples)")
+            for t in c.tracks {
+                lines.append("    Starts at:   \(Self.time(t.startWithinSide, rate: t.rate)) (\(t.startWithinSide) samples): "
+                             + "the clean of \(t.number) \(t.entry.title), listed with its track")
+            }
+            lines.append("")
+        }
+        for c in cleanSides { if let why = c.blockedReason { lines += [why, ""] } }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -644,8 +950,21 @@ public final class PremasterExporter: @unchecked Sendable {
             progress(0, "Measuring \(plan.tracks[i].entry.title)")
             plan.tracks[i].measurement = try? SequenceMeasurement.measure(reader(plan.tracks[i]), isCancelled: isCancelled)
         }
+        for i in plan.cleans.indices where plan.cleans[i].measurement == nil {
+            if isCancelled() { throw CancellationError() }
+            progress(0, "Measuring the clean of \(plan.cleans[i].entry.title)")
+            plan.cleans[i].measurement = try? SequenceMeasurement.measure(reader(plan.cleans[i]), isCancelled: isCancelled)
+        }
+        for i in plan.references.indices where plan.references[i].measurement == nil {
+            if isCancelled() { throw CancellationError() }
+            progress(0, "Measuring the master of \(plan.references[i].entry.title)")
+            plan.references[i].measurement = try? SequenceMeasurement.measure(reader(plan.references[i]), isCancelled: isCancelled)
+        }
         for s in plan.sides.indices {
             plan.sides[s].tracks = plan.sides[s].tracks.map { t in plan.tracks.first { $0.entry.id == t.entry.id } ?? t }
+        }
+        for s in plan.cleanSides.indices {
+            plan.cleanSides[s].tracks = plan.cleanSides[s].tracks.map { t in plan.cleans.first { $0.entry.id == t.entry.id } ?? t }
         }
 
         func writeFile(_ final: URL, format t: PremasterTrack, _ body: (PremasterWAVWriter) throws -> Void) throws {
@@ -673,7 +992,7 @@ public final class PremasterExporter: @unchecked Sendable {
         if plan.options.tracks {
             let dir = delivery.appendingPathComponent("tracks")
             try fm.createDirectory(at: dir, withIntermediateDirectories: false)
-            for t in plan.tracks {
+            for t in plan.tracks + plan.cleans {
                 try writeFile(dir.appendingPathComponent(t.fileName), format: t) { w in
                     try copyTrack(t, to: w)
                     if plan.options.gapMode == .silenceAtEnd {
@@ -683,10 +1002,23 @@ public final class PremasterExporter: @unchecked Sendable {
                 }
             }
         }
-        if !plan.writtenSides.isEmpty {
+        if !plan.references.isEmpty {
+            let dir = delivery.appendingPathComponent("reference-masters")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            for t in plan.references {
+                try writeFile(dir.appendingPathComponent(t.fileName), format: t) { w in
+                    try copyTrack(t, to: w)
+                    if plan.options.gapMode == .silenceAtEnd {
+                        try w.writeSilence(frames: t.gapFrames)
+                        done += t.gapFrames
+                    }
+                }
+            }
+        }
+        if !plan.writtenSides.isEmpty || !plan.writtenCleanSides.isEmpty {
             let dir = delivery.appendingPathComponent("sides")
             try fm.createDirectory(at: dir, withIntermediateDirectories: false)
-            for side in plan.writtenSides {
+            for side in plan.writtenSides + plan.writtenCleanSides {
                 guard let first = side.tracks.first else { continue }
                 try writeFile(dir.appendingPathComponent(side.fileName), format: first) { w in
                     for (i, t) in side.tracks.enumerated() {

@@ -317,6 +317,32 @@ public enum SequenceChecks {
         return "\(rate) \(depthText(f))"
     }
 
+    /// The True Peak column: a plus sign above 0, as the warning line has.
+    public static func truePeakText(_ db: Double) -> String {
+        guard db.isFinite else { return "– dBTP" }
+        return String(format: db > 0 ? "%+.1f dBTP" : "%.1f dBTP", db)
+    }
+
+    /// `text` cut in the middle to the longest that `fits`, so its start (the number) and its end (the version and
+    /// the suffix) stay: "01-Band-A Very Lo…-premaster.wav". The end keeps the extra character of an odd split.
+    public static func middleTruncated(_ text: String, fits: (String) -> Bool) -> String {
+        if fits(text) { return text }
+        let chars = Array(text)
+        var low = 0, high = chars.count, best = "…"
+        while low <= high {
+            let keep = (low + high) / 2
+            let tail = (keep + 1) / 2, head = keep - tail
+            let candidate = String(chars.prefix(head)) + "…" + String(chars.suffix(tail))
+            if fits(candidate) {
+                best = candidate
+                low = keep + 1
+            } else {
+                high = keep - 1
+            }
+        }
+        return best
+    }
+
     public static func fullFormatText(_ f: SequenceFile) -> String {
         "\(formatText(f)) \(f.channelCount == 1 ? "mono" : f.channelCount == 2 ? "stereo" : "\(f.channelCount) ch")"
     }

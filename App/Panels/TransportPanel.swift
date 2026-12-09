@@ -36,15 +36,30 @@ struct TransportPanel: View {
                      ? "Clicks in the timeline move the playhead (P). Remembered for each view."
                      : "Clicks only select; the ruler or Option-click moves the playhead (P). Remembered for each view."))
 
-            Button("Split") { editor.blade() }
-                .font(.system(size: 11))
-                .disabled(editor.project.regions.isEmpty || editor.compare || editor.sequenceMode)
-                .help("Split the regions at the playhead, or at both edges of the marked range (Command B)")
+            if editor.sequenceMode {
+                Button { editor.matchLoudness.toggle() } label: {
+                    Text(editor.matchLoudness ? "Match Loudness On" : "Match Loudness")
+                        .font(.system(size: 11, weight: editor.matchLoudness ? .semibold : .regular))
+                        .foregroundStyle(editor.matchLoudness ? Color.black : Color.tapeSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 5)
+                            .fill(editor.matchLoudness ? Color(nsColor: Theme.accent) : Color.tapeControl))
+                }
+                .buttonStyle(.plain)
+                .disabled(document.sequence.entries.isEmpty)
+                .help("Hear every track at the loudness of the quietest (M). Listening only: the export is not changed.")
+            } else {
+                Button("Split") { editor.blade() }
+                    .font(.system(size: 11))
+                    .disabled(editor.project.regions.isEmpty || editor.compare)
+                    .help("Split the regions at the playhead, or at both edges of the marked range (Command B)")
 
-            Button("Cut Out") { editor.removeRange(ripple: true) }
-                .font(.system(size: 11))
-                .disabled(!editor.canRemoveRange || editor.compare || editor.sequenceMode)
-                .help("Cut the marked audio out and close the gap (Delete). Drag inside a waveform to mark.")
+                Button("Cut Out") { editor.removeRange(ripple: true) }
+                    .font(.system(size: 11))
+                    .disabled(!editor.canRemoveRange || editor.compare)
+                    .help("Cut the marked audio out and close the gap (Delete). Drag inside a waveform to mark.")
+            }
 
             TimecodeReadout(clock: editor.clock, editor: editor)
 
@@ -69,35 +84,41 @@ struct TransportPanel: View {
 
             if editor.sequenceMode {
                 Picker("", selection: $editor.sequenceVersion) {
-                    Text("Master").tag(SequenceVersion.master)
-                    Text("Pre-master").tag(SequenceVersion.premaster)
+                    ForEach(SequenceVersion.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .help("What the whole sequence plays and shows (V). Switching while playing stays on the beat. "
-                      + "Rows without an aligned pre-master play their master.")
+                .help("What the whole sequence plays and shows (1, 2, 3; V switches back). Switching while playing stays on "
+                      + "the beat. A row without a clean plays its pre-master on Clean, or its master if it has neither.")
             }
 
-            Picker("", selection: Binding(get: { editor.selectedTrackID },
-                                          set: { editor.selectTrack($0, header: false); editor.revealSelectedLane() })) {
-                ForEach(document.project.tracks) { Text($0.name).tag($0.id) }
-            }
-            .labelsHidden()
-            .frame(width: 120)
-            .disabled(document.project.tracks.count < 2 || editor.compare || editor.sequenceMode)
-            .help("Track shown in the single view")
+            if editor.sequenceMode {
+                Button("Export Pre-master…") { NSApp.sendAction(#selector(MainWindowController.showExport(_:)), to: nil, from: nil) }
+                    .font(.system(size: 11))
+                    .disabled(document.sequence.entries.isEmpty)
+                    .help("Export the pre-masters, the clean versions and the tracklist (Command E)")
+            } else {
+                Picker("", selection: Binding(get: { editor.selectedTrackID },
+                                              set: { editor.selectTrack($0, header: false); editor.revealSelectedLane() })) {
+                    ForEach(document.project.tracks) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .disabled(document.project.tracks.count < 2 || editor.compare)
+                .help("Track shown in the single view")
 
-            Toggle(isOn: $editor.onlyTrack) {
-                Text("Only")
-                    .font(.system(size: 11, weight: editor.onlyTrack ? .semibold : .regular))
-                    .foregroundStyle(editor.onlyTrack ? Color.black : Color.tapeSecondary)
-                    .padding(.horizontal, 4)
+                Toggle(isOn: $editor.onlyTrack) {
+                    Text("Only")
+                        .font(.system(size: 11, weight: editor.onlyTrack ? .semibold : .regular))
+                        .foregroundStyle(editor.onlyTrack ? Color.black : Color.tapeSecondary)
+                        .padding(.horizontal, 4)
+                }
+                .toggleStyle(.button)
+                .tint(Color(nsColor: Theme.accent))
+                .disabled(editor.multitrack || editor.compare)
+                .help("Hear only the shown track (Option S). Playback only: mute, solo and export are not changed.")
             }
-            .toggleStyle(.button)
-            .tint(Color(nsColor: Theme.accent))
-            .disabled(editor.multitrack || editor.compare || editor.sequenceMode)
-            .help("Hear only the shown track (Option S). Playback only: mute, solo and export are not changed.")
 
             Toggle(isOn: Binding(get: { editor.selectedTrack.magnetic },
                                  set: { _ in editor.toggleMagnetic(editor.selectedTrackID) })) {

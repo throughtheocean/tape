@@ -22,6 +22,32 @@ final class SelfTest {
     }
 
     /// The byte range of a WAV file's data chunk.
+    /// Waits (up to 2 minutes) until the document runs no alignment or difference check and none is waiting.
+    /// Returns the seconds waited.
+    @MainActor
+    static func settle(_ c: MainWindowController) async throws -> Double {
+        let d = c.tapeDocument, e = c.editor, started = Date()
+        func busy() -> Bool {
+            d.aligningPair != nil || d.checkingPair != nil || e.sequence.entries.contains(where: d.needsAnyAlignment)
+                || e.sequence.entries.contains { en in SequenceVersion.aligned.contains { d.needsDifferenceCheck(en, $0) } }
+        }
+        for _ in 0..<2400 where busy() { try await Task.sleep(nanoseconds: 50_000_000) }
+        return Date().timeIntervalSince(started)
+    }
+
+    /// The paths of the leaves where two values print differently, for a log line.
+    static func differences(_ a: Any, _ b: Any, _ path: String) -> [String] {
+        if let da = a as? Data, let db = b as? Data { return da == db ? [] : ["\(path): \(da.count) bytes / \(db.count) bytes"] }
+        let ma = Mirror(reflecting: a), mb = Mirror(reflecting: b)
+        if ma.children.isEmpty || ma.children.count != mb.children.count {
+            let sa = String(describing: a), sb = String(describing: b)
+            return sa == sb ? [] : ["\(path): \(sa.prefix(120)) / \(sb.prefix(120))"]
+        }
+        return zip(ma.children, mb.children).enumerated().flatMap { i, pair in
+            differences(pair.0.value, pair.1.value, path + "." + (pair.0.label ?? "\(i)"))
+        }
+    }
+
     static func dataRange(_ d: Data) -> Range<Int>? {
         var i = d.startIndex + 12
         while i + 8 <= d.endIndex {
@@ -138,11 +164,13 @@ final class SelfTest {
         case "key":
             key(args.joined(separator: " "), controller: c)
         case "keyevent":
-            // keyevent <up|down|esc>: a real key event through the main menu's key equivalent matching.
-            let char = Self.named[args.first ?? ""] ?? ""
+            // keyevent <up|down|esc|1|2|3|v>: a real key event through the main menu's key equivalent matching.
+            let plain: [String: UInt16] = ["1": 18, "2": 19, "3": 20, "v": 9]
+            let char = plain[args.first ?? ""] != nil ? args[0] : Self.named[args.first ?? ""] ?? ""
             let esc = args.first == "esc"
-            let code: UInt16 = esc ? 53 : args.first == "up" ? 126 : 125
-            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: esc ? [] : [.numericPad, .function],
+            let code: UInt16 = plain[args.first ?? ""] ?? (esc ? 53 : args.first == "up" ? 126 : 125)
+            let flags: NSEvent.ModifierFlags = esc || plain[args.first ?? ""] != nil ? [] : [.numericPad, .function]
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: c.window?.windowNumber ?? 0,
                                         context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code) {
                 write("keyevent \(args.first ?? "") handled \(NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false) keyWindow \(NSApp.keyWindow === c.window) mainWindow \(NSApp.mainWindow === c.window)")
@@ -261,6 +289,40 @@ final class SelfTest {
             // loopback <click track> <recorded track>: where each played click landed in the recording.
             guard args.count == 2, let a = Int(args[0]), let b = Int(args[1]) else { break }
             loopback(c, clickTrack: a, recordedTrack: b)
+        case "topbar":
+            // topbar: the top bar's height, whether the record strip shows, and the AppKit controls in it (segmented
+            // switches, popups, sliders); the SwiftUI buttons only show in the image, /tmp/tape-topbar-<name or mode>.png.
+            guard let bar = c.topBar else { return write("topbar: none") }
+            bar.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            var seen: [String] = []
+            func views(_ v: NSView) {
+                guard !v.isHiddenOrHasHiddenAncestor else { return }
+                if let s = v as? NSSegmentedControl {
+                    seen.append("[" + (0..<s.segmentCount).map { s.label(forSegment: $0) ?? "" }.joined(separator: ", ") + "]")
+                } else if let b = v as? NSPopUpButton {
+                    seen.append("popup " + (b.titleOfSelectedItem ?? ""))
+                } else if let b = v as? NSButton, !b.title.isEmpty {
+                    seen.append(b.title + (b.state == .on ? " on" : ""))
+                } else if v is NSSlider {
+                    seen.append("slider")
+                }
+                v.subviews.forEach(views)
+            }
+            views(bar)
+            let record = seen.contains { $0.contains("Pre-roll") }
+            if let rep = bar.bitmapImageRepForCachingDisplay(in: bar.bounds) {
+                bar.cacheDisplay(in: bar.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/tape-topbar-\(args.first ?? "\(c.editor.viewMode)").png"))
+            }
+            write("topbar \(c.editor.viewMode): height \(Int(bar.frame.height)), record strip \(record ? "shown" : "hidden"); "
+                  + seen.joined(separator: " | "))
+        case "pasteboard":
+            // pasteboard <line>|<line>|…: the text on the clipboard, one line per "|" (an empty part is an empty line).
+            let text = args.joined(separator: " ").replacingOccurrences(of: "|", with: "\n")
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            write("pasteboard: \(text.components(separatedBy: "\n").count) lines")
         case "askquit":
             let pending = (app?.controllers ?? []).filter(\.needsQuitQuestion)
             write("askquit: \(pending.count) document(s) to ask about; front untitled \(c.tapeDocument.isUntitled) changed since export \(c.tapeDocument.hasUnexportedChanges)")
@@ -438,6 +500,7 @@ final class SelfTest {
                 case .source: kind = "source"
                 case .master: kind = "master"
                 case .premaster: kind = "pre-master"
+                case .clean: kind = "clean"
                 }
                 write("  \(kind) \(m.wanted.path)")
             }
@@ -517,7 +580,8 @@ final class SelfTest {
             } else {
                 let entries = d.sequence.entries
                 guard let i = Int(args[1]), entries.indices.contains(i - 1) else { return write("locatehand: no track \(args[1])") }
-                slot = args[0] == "premaster" ? .premaster(entries[i - 1].id) : .master(entries[i - 1].id)
+                let id = entries[i - 1].id
+                slot = args[0] == "premaster" ? .premaster(id) : args[0] == "clean" ? .clean(id) : .master(id)
             }
             let handled = c.locateByHand(slot, at: URL(fileURLWithPath: args[2]))
             try await Task.sleep(nanoseconds: 200_000_000)
@@ -1303,7 +1367,8 @@ final class SelfTest {
                     write("    \(r.number) \(entry.title)  ->  \(list.exportName(for: entry.id) ?? "?")")
                 }
             }
-        case "title" where args.count >= 3:
+        case "title" where args.count >= 2:
+            // title <row> [words…]: double click the title and type; without words the field is cleared.
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
             let p = NSPoint(x: list.titleRect(in: r.rect).minX + 12, y: r.rect.minY + 14)
             mouse(.leftMouseDown, p, [], 1)
@@ -1311,6 +1376,10 @@ final class SelfTest {
             mouse(.leftMouseDown, p, [], 2)
             mouse(.leftMouseUp, p, [], 2)
             guard list.editing == .title(id) else { return write("sequence: title field did not open") }
+            if args.count == 2 {
+                list.field.stringValue = ""
+                list.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: list.field))
+            }
             for (i, word) in args.dropFirst(2).enumerated() {
                 list.field.stringValue = (i == 0 ? "" : list.field.stringValue + " ") + word
                 list.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: list.field))
@@ -1393,13 +1462,32 @@ final class SelfTest {
             }
             o.numberBySide = !flags.contains("plain")
             o.gapMode = flags.contains("silence") ? .silenceAtEnd : .tracklistOnly
+            if let p = flags.first(where: { $0.hasPrefix("trackpattern=") }) { o.trackPattern = String(p.dropFirst("trackpattern=".count)) }
+            o.includeReference = flags.contains("reference")
             o.remember()
             c.exportDestination = folder
             c.presentPremasterExport()
             guard let session = c.premasterSession else { return write("sequence: no pre-master sheet") }
             session.folder = folder
+            if flags.contains("noclean") { session.options.includeClean = false }
+            if flags.contains("editnote") { session.note = "My own words for the engineer." }
+            if flags.contains("noteoffered") { session.note = PremasterPlan.offeredNote("", clean: true, reference: true) }
+            for w in session.plan.limitedWarnings { write("  limited: \(w)") }
+            write("  include my masters as reference \(session.options.includeReference ? "on" : "off") "
+                  + "(remembered \(PremasterOptions.remembered.includeReference ? "on" : "off")), \(session.plan.references.count) reference masters")
+            for w in session.noteWarnings { write("  above Export: \(w)") }
             write("premaster plan: \(session.plan.fileList.count) files into \(session.folderPreview), can export \(session.plan.canExport)")
-            write("  exports \(session.plan.version == .premaster ? "pre-masters" : "masters")")
+            write("  exports \(session.plan.version == .premaster ? "pre-masters" : "masters")"
+                  + (session.plan.hasClean ? ", include clean versions \(session.options.includeClean ? "on" : "off"), "
+                     + "\(session.plan.cleans.count) cleans" : ""))
+            if !session.plan.withoutClean.isEmpty {
+                write("  without a clean (\(session.plan.withoutClean.count), not blocking): \(session.plan.withoutClean.joined(separator: ", "))")
+            }
+            for s in session.plan.cleanSides where s.blockedReason != nil { write("  clean side \(s.letter) skipped: \(s.blockedReason!)") }
+            let both = PremasterPlan.offeredNote("", clean: true, reference: true)
+            write("  note: " + (session.note.isEmpty ? "(empty)" : session.note == PremasterPlan.cleanNote ? "the offered text"
+                                : session.note == both ? "the offered text and the reference sentence"
+                                : session.note == PremasterPlan.referenceNote ? "the reference sentence" : session.note))
             for b in session.plan.blockers { write("  blocks: \(b)") }
             for i in session.plan.issues where i.kind == .coverage { write("  short: \(i.text)") }
             for s in session.plan.sides where s.blockedReason != nil { write("  side \(s.letter) not written: \(s.blockedReason!)") }
@@ -1408,19 +1496,32 @@ final class SelfTest {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
                 snapshot(c, to: "/tmp/tape-premaster.png")
             }
-            guard session.plan.canExport else {
+            guard session.plan.canExport, !flags.contains("plan") else {
                 c.closePremasterSheet()
                 c.exportDestination = nil
                 return
             }
+            let before = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
             c.runPremasterExport()
+            if flags.contains("cancel") {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                write("premaster: cancelling at \(Int(session.progress * 100)) % (\(session.status))")
+                session.cancel()
+            }
             for _ in 0..<2400 {
                 if c.premasterSession == nil || session.isExporting == false && !session.status.isEmpty && session.status != "Exporting" { break }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
             c.exportDestination = nil
             write("premaster: \(session.status)")
-            guard let out = c.lastPremasterFolder else { return }
+            if flags.contains("cancel") {
+                let after = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+                write("premaster: after cancel \(after.subtracting(before).count) new entries in \(folder.path) \(after.subtracting(before).sorted())")
+                c.closePremasterSheet()
+                c.exportDestination = nil
+                return
+            }
+            guard let out = c.lastPremasterFolder, !before.contains(out.lastPathComponent) else { return }
             write("premaster folder \(out.lastPathComponent)")
             let fm = FileManager.default
             let files = (fm.enumerator(atPath: out.path)?.allObjects as? [String] ?? []).sorted()
@@ -1466,6 +1567,101 @@ final class SelfTest {
                   + "\(masters) master paths, \(offsets.count) offsets; tracklist first line: \(tracklist.split(separator: "\n").first ?? "")")
             for line in offsets.prefix(3) { write("   " + line) }
             for line in reference.components(separatedBy: "\n") where line.contains("Differs:") { write("   " + line) }
+            let hasRefFolder = fm.fileExists(atPath: delivery.appendingPathComponent("reference-masters").path)
+            let refLines = tracklist.components(separatedBy: "\n").filter { $0.contains("reference") }
+            write("  reference-masters/ folder: \(hasRefFolder ? "yes" : "no"), tracklist lines with 'reference': \(refLines.count)")
+            for line in tracklist.components(separatedBy: "\n").prefix(12) where line.hasPrefix("All files") || line.hasPrefix("reference-masters") {
+                write("   tl " + line)
+            }
+            if plan.includesReference {
+                var worst = 0.0, identical = 0
+                for r in plan.references {
+                    guard let t = plan.tracks.first(where: { $0.entry.id == r.entry.id }),
+                          let pw = try? SequenceFile.read(delivery.appendingPathComponent("tracks").appendingPathComponent(t.fileName)) else { continue }
+                    let url = delivery.appendingPathComponent("reference-masters").appendingPathComponent(r.fileName)
+                    guard let rw = try? SequenceFile.read(url) else { write("  \(r.number) reference: not readable"); continue }
+                    let cw = plan.clean(of: t).flatMap { try? SequenceFile.read(delivery.appendingPathComponent("tracks").appendingPathComponent($0.fileName)) }
+                    let ps = Double(pw.frameCount) / pw.sampleRate, rs = Double(rw.frameCount) / rw.sampleRate
+                    let cs = cw.map { Double($0.frameCount) / $0.sampleRate }
+                    let spread = max(abs(ps - rs), cs.map { max(abs($0 - ps), abs($0 - rs)) } ?? 0) * 1000
+                    worst = max(worst, spread)
+                    let (fi, fo) = r.take.fadeLengths
+                    let bpf = rw.channelCount * rw.bitDepth / 8
+                    let n = Int(r.length - fi - fo)
+                    var same = false
+                    if let wd = try? Data(contentsOf: url), let sd = try? Data(contentsOf: r.file.resolvedURL()),
+                       let wc = Self.dataRange(wd), let sc = Self.dataRange(sd) {
+                        let ws = wc.lowerBound + Int(fi) * bpf, ss = sc.lowerBound + Int(r.range.start + fi) * bpf
+                        same = ws + n * bpf <= wc.upperBound && ss + n * bpf <= sc.upperBound && wd[ws..<ws + n * bpf] == sd[ss..<ss + n * bpf]
+                    }
+                    if same { identical += 1 }
+                    write(String(format: "  %@ reference %@: %.4f s (%@), pre-master %.4f s (%@)%@, spread %.3f ms; trim %lld to %lld, fades %lld/%lld; %d samples outside trims and fades equal the master: %@",
+                                 r.number, r.fileName, rs, SequenceChecks.formatText(rw), ps, SequenceChecks.formatText(pw),
+                                 cs.map { String(format: ", clean %.4f s", $0) } ?? "", spread, r.range.start, r.range.end, fi, fo, n,
+                                 same ? "yes" : "NO"))
+                }
+                write(String(format: "  reference masters: %d written, %d equal the master outside trims and fades, worst spread of a track's files %.3f ms",
+                             plan.references.count, identical, worst))
+                for line in tracklist.components(separatedBy: "\n") where line.contains("reference only") {
+                    write("   tl " + line.replacingOccurrences(of: " +", with: " ", options: .regularExpression))
+                }
+                let refRef = reference.components(separatedBy: "\n").filter { $0.contains("Reference:") }.count
+                write("  reference.txt: \(refRef) 'Reference:' lines")
+            }
+            if plan.includesClean {
+                let cleanPaths = plan.cleans.filter { reference.contains("Clean:       \($0.file.path)\n") }.count
+                let refNone = reference.components(separatedBy: "\n").filter { $0.hasSuffix("Clean:       no clean version") }.count
+                let listedBoth = plan.cleans.filter { c in
+                    tracklist.contains(c.fileName) && plan.tracks.contains { $0.entry.id == c.entry.id && tracklist.contains($0.fileName) }
+                }.count
+                let none = tracklist.components(separatedBy: "\n").filter { $0.contains("no clean version") }.count
+                write("  reference lists \(cleanPaths) of \(plan.cleans.count) clean paths, \(refNone) 'no clean version'; tracklist names "
+                      + "both files of \(listedBoth) tracks, \(none) lines 'no clean version'")
+                let noteLines = tracklist.components(separatedBy: "\n").prefix(3)
+                write("  tracklist top: \(noteLines.joined(separator: " | ").prefix(110))")
+                for line in tracklist.components(separatedBy: "\n") where line.contains("Clean") && line.contains(".wav") {
+                    write("   tl " + line.replacingOccurrences(of: " +", with: " ", options: .regularExpression))
+                }
+                for line in reference.components(separatedBy: "\n") where line.contains("Clean") || line.contains("set by hand") {
+                    write("   ref " + line.trimmingCharacters(in: .whitespaces))
+                }
+                var worst = 0.0
+                for c in plan.cleans {
+                    guard let t = plan.tracks.first(where: { $0.entry.id == c.entry.id }),
+                          let pw = try? SequenceFile.read(delivery.appendingPathComponent("tracks").appendingPathComponent(t.fileName)),
+                          let cw = try? SequenceFile.read(delivery.appendingPathComponent("tracks").appendingPathComponent(c.fileName)) else {
+                        write("  \(c.number) clean: not readable"); continue
+                    }
+                    let ps = Double(pw.frameCount) / pw.sampleRate, cs = Double(cw.frameCount) / cw.sampleRate
+                    worst = max(worst, abs(ps - cs) * 1000)
+                    let url = delivery.appendingPathComponent("tracks").appendingPathComponent(c.fileName)
+                    let (fi, fo) = c.take.fadeLengths
+                    let bpf = cw.channelCount * cw.bitDepth / 8
+                    let n = Int(c.length - fi - fo)
+                    var same = false
+                    if let wd = try? Data(contentsOf: url), let sd = try? Data(contentsOf: c.file.resolvedURL()),
+                       let wc = Self.dataRange(wd), let sc = Self.dataRange(sd) {
+                        let ws = wc.lowerBound + Int(fi) * bpf, ss = sc.lowerBound + Int(c.range.start + fi) * bpf
+                        same = ws + n * bpf <= wc.upperBound && ss + n * bpf <= sc.upperBound && wd[ws..<ws + n * bpf] == sd[ss..<ss + n * bpf]
+                    }
+                    write(String(format: "  %@ clean %@: %.4f s, pre-master %.4f s, difference %.3f ms: %@; %@ %@ frames outside the fades identical to the clean: %@",
+                                 c.number, c.fileName, cs, ps, abs(ps - cs) * 1000, abs(ps - cs) < 0.001 ? "same" : "DIFFERENT",
+                                 SequenceChecks.fullFormatText(cw), "\(n)", same ? "yes" : "NO"))
+                }
+                write(String(format: "  cleans: %d written, worst length difference to the pre-master %.3f ms", plan.cleans.count, worst))
+                for side in plan.writtenCleanSides {
+                    let url = delivery.appendingPathComponent("sides").appendingPathComponent(side.fileName)
+                    guard let info = try? SequenceFile.read(url),
+                          let pre = plan.writtenSides.first(where: { $0.letter == side.letter })
+                              .flatMap({ try? SequenceFile.read(delivery.appendingPathComponent("sides").appendingPathComponent($0.fileName)) }) else {
+                        write("  clean side \(side.letter): not readable"); continue
+                    }
+                    let cs = Double(info.frameCount) / info.sampleRate, ps = Double(pre.frameCount) / pre.sampleRate
+                    write(String(format: "  clean side %@: %.4f s, pre-master side %.4f s, difference %.3f ms, plan %lld frames, file %lld: %@",
+                                 side.letter, cs, ps, abs(cs - ps) * 1000, side.length, info.frameCount,
+                                 info.frameCount == side.length && abs(cs - ps) < 0.001 ? "match" : "MISMATCH"))
+                }
+            }
             for t in plan.tracks {
                 let url = delivery.appendingPathComponent("tracks").appendingPathComponent(t.fileName)
                 guard let w = try? SequenceFile.read(url) else { write("  \(t.number): not readable"); continue }
@@ -1499,6 +1695,50 @@ final class SelfTest {
         case "checkfiles":
             d.checkSequenceFiles()
             write("sequence files checked")
+        case "setnote":
+            // sequence setnote [words…]: the note to the engineer as stored in the sequence; without words, empty.
+            let text = args.dropFirst().joined(separator: " ")
+            d.editSequence("Note to the Engineer") { $0.engineerNote = text }
+            write("sequence note to the engineer: '\(text)'")
+        case "albumfield" where args.count >= 2:
+            // sequence albumfield <artist|album> <click|type words…|return|escape|tab>: the field in the list header.
+            let view = c.timeline.sequenceView
+            let field = args[1] == "album" ? view.albumField : view.artistField
+            let rest = Array(args.dropFirst(2))
+            switch rest.first ?? "" {
+            case "click":
+                // The mouse-up waits in the queue, for the tracking loop the mouse-down starts.
+                let p = field.convert(NSPoint(x: 8, y: field.bounds.midY), to: nil)
+                func event(_ type: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: c.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                if let up = event(.leftMouseUp) { NSApp.postEvent(up, atStart: false) }
+                if let down = event(.leftMouseDown) { c.window?.sendEvent(down) }
+            case "type":
+                (field.currentEditor() as? NSTextView)?.selectAll(nil)
+                (field.currentEditor() as? NSTextView)?.insertText(rest.dropFirst().joined(separator: " "), replacementRange: NSRange(location: NSNotFound, length: 0))
+            case "return", "escape", "tab":
+                guard let tv = field.currentEditor() as? NSTextView else { return write("sequence albumfield: \(args[1]) is not being edited") }
+                let sel = rest[0] == "return" ? #selector(NSResponder.insertNewline(_:))
+                    : rest[0] == "escape" ? #selector(NSResponder.cancelOperation(_:)) : #selector(NSResponder.insertTab(_:))
+                tv.doCommand(by: sel)
+            default:
+                return write("sequence albumfield: bad arguments \(args)")
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            let editing = view.artistField.currentEditor() != nil ? "artist" : view.albumField.currentEditor() != nil ? "album" : "none"
+            write("sequence albumfield \(args.dropFirst().joined(separator: " ")): stored artist '\(e.sequence.artist)' album '\(e.sequence.album)', "
+                  + "fields '\(view.artistField.stringValue)' '\(view.albumField.stringValue)', editing \(editing)")
+        case "titlestate" where args.count >= 2:
+            // sequence titlestate <row>: the title, whether it follows the file name (the Inspector's line), the
+            // list's mark and "Title kept" in the status line.
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no track \(args[1])") }
+            let byHand = SequenceListView.titleByHand(entry)
+            write("sequence title \(r.number) '\(entry.title)' file '\(entry.file.baseName)': "
+                  + (byHand ? "Entered by hand, mark \(SequenceListView.byHandMark)" : "Follows the file name, no mark")
+                  + (d.titleKept.contains(entry.id) ? "; status 'Title kept: entered by hand'" : "")
+                  + "; Use File Name \(e.rowsToRetitle([entry.id]).isEmpty ? "off" : "on")")
         case "state" where args.count >= 2:
             // sequence state <file>: every row as the project keeps it and the status it shows, without where its
             // files are and their dates (a copy may have new ones), written to <file> to compare before and after the
@@ -1515,32 +1755,34 @@ final class SelfTest {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             var lines: [String] = []
+            func placeless(_ f: SequenceFile) -> SequenceFile {
+                var f = f
+                f.path = f.fileName
+                f.bookmark = nil
+                f.relativePath = nil
+                f.inPackage = nil
+                f.origin = nil
+                f.modified = .distantPast
+                return f
+            }
             for entry in e.sequence.entries {
-                var kept = entry
-                kept.file.path = kept.file.fileName
-                kept.file.bookmark = nil
-                kept.file.relativePath = nil
-                kept.file.inPackage = nil
-                kept.file.origin = nil
-                kept.file.modified = .distantPast
                 var holds = ""
-                if var p = kept.premaster {
+                var premaster = entry.premaster
+                if var p = premaster {
                     let now = d.alignmentVersions(entry)
                     holds = "offset for these files \(p.alignedVersions == now), difference for these files "
                         + "\(p.difference.map { $0.versions == now } ?? false), "
-                    p.file.path = p.file.fileName
-                    p.file.bookmark = nil
-                    p.file.relativePath = nil
-                    p.file.inPackage = nil
-                    p.file.origin = nil
-                    p.file.modified = .distantPast
+                    p.file = placeless(p.file)
                     p.alignedVersions = nil
                     p.difference?.versions = []
-                    kept.premaster = p
+                    premaster = p
                 }
+                let kept = SequenceEntry(id: entry.id, file: placeless(entry.file), title: entry.title, trimStart: entry.trimStart,
+                                         trimEnd: entry.trimEnd, fadeIn: entry.fadeIn, fadeOut: entry.fadeOut, gap: entry.gap,
+                                         note: entry.note, premaster: premaster)
                 let json = String(decoding: try encoder.encode(kept), as: UTF8.self)
-                lines.append("\(e.sequence.numbers(bySide: true)[entry.id] ?? "") master \(word(d.sequenceFileStates[entry.id])), "
-                             + "pre-master \(word(d.premasterFileStates[entry.id])), \(holds)\(d.premasterStatus(entry)) \(json)")
+                lines.append("\(e.sequence.numbers(bySide: true)[entry.id] ?? "") master \(word(d.fileState(entry))), "
+                             + "pre-master \(word(d.fileState(entry, .premaster))), \(holds)\(d.premasterStatus(entry)) \(json)")
             }
             try (lines.joined(separator: "\n") + "\n").write(toFile: args[1], atomically: true, encoding: .utf8)
             let flagged = lines.filter { $0.contains("FILE CHANGED") || $0.contains("MISSING") }.count
@@ -1593,16 +1835,27 @@ final class SelfTest {
             try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: args[2])
             write("test file rewritten: \((args[2] as NSString).lastPathComponent)")
         case "reopen":
+            // Both documents settled first: no alignment or difference check running or waiting, so the comparison
+            // sees what each document has, not one caught in the middle.
             guard let app else { return }
+            let waitedBefore = try await Self.settle(c)
             let before = e.sequence
-            let reopened = try app.reopen(c)
+            // sequence reopen mv <from> <to>: renames the file while the document is closed.
+            let reopened = try app.reopen(c) {
+                if args.count >= 4, args[1] == "mv" { try FileManager.default.moveItem(atPath: args[2], toPath: args[3]) }
+            }
             reopened.window?.makeKeyAndOrderFront(nil)
             try await Task.sleep(nanoseconds: 300_000_000)
+            let waitedAfter = try await Self.settle(reopened)
+            write(String(format: "sequence reopen: settled %.1f s before, %.1f s after", waitedBefore, waitedAfter))
             reopened.timeline.layoutSubtreeIfNeeded()
             reopened.timeline.sequenceView.refresh()
             write("sequence reopened: mode \(reopened.editor.viewMode), same sequence \(reopened.editor.sequence == before), "
                   + "\(reopened.editor.sequence.entries.count) tracks, \(reopened.editor.sequence.sides.count) sides, "
-                  + "switch \(reopened.editor.sequenceVersion.title)")
+                  + "switch \(reopened.editor.sequenceVersion.title), note to the engineer \(reopened.editor.sequence.engineerNote.count) characters")
+            if reopened.editor.sequence != before {
+                for line in Self.differences(before, reopened.editor.sequence, "sequence").prefix(6) { write("  differs: \(line)") }
+            }
         default:
             try await premasterSteps(args, controller: c, row: row)
         }
@@ -1619,79 +1872,116 @@ final class SelfTest {
         let e = c.editor, d = c.tapeDocument
         let numbers = e.sequence.numbers(bySide: true)
         switch args.first {
-        case "setpre" where args.count >= 3:
+        case "setpre" where args.count >= 3, "setclean" where args.count >= 3:
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
-            e.setPremaster(id, url: URL(fileURLWithPath: args[2]))
-            write("sequence pre-master of row \(args[1]): \((args[2] as NSString).lastPathComponent); undo '\(d.undoManager.undoActionName)'")
+            let v: SequenceVersion = args[0] == "setclean" ? .clean : .premaster
+            e.setPremaster(id, url: URL(fileURLWithPath: args[2]), version: v)
+            write("sequence \(v.word) of row \(args[1]): \((args[2] as NSString).lastPathComponent); undo '\(d.undoManager.undoActionName)'")
+        case "removeclean" where args.count >= 2:
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            e.sequenceSelection = [id]
+            c.removeSequenceClean(nil)
+            write("sequence removeclean \(args[1]): \(e.sequence.entries.filter { $0.clean != nil }.count) rows with a clean; "
+                  + "undo '\(d.undoManager.undoActionName)'")
+        case "droprow" where args.count >= 3:
+            // droprow <row> <file>: the question a drop onto the row asks; answer it with `sheet <button>`.
+            guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            c.askDropOnRow(id, url: URL(fileURLWithPath: args[2]))
+            let buttons = c.openAlert?.buttons.map(\.title) ?? []
+            write("sequence droprow \(args[1]): buttons \(buttons.map { "'\($0)'" }.joined(separator: ", ")), default '\(buttons.first ?? "")'")
+        case "version" where args.count >= 2:
+            // version <master|premaster|clean>: the switch, as the transport's picker sets it.
+            guard let v = SequenceVersion(rawValue: args[1]) else { return write("sequence: no version \(args[1])") }
+            e.sequenceVersion = v
+            write("sequence switch \(v.title), engine lane \(e.playback.compareLane)")
         case "aligned":
             let started = Date()
             for _ in 0..<2400 {
-                if d.aligningEntry == nil, d.checkingEntry == nil, !e.sequence.entries.contains(where: d.needsAlignment),
-                   !e.sequence.entries.contains(where: d.needsDifferenceCheck) { break }
+                if d.aligningPair == nil, d.checkingPair == nil, !e.sequence.entries.contains(where: d.needsAnyAlignment),
+                   !e.sequence.entries.contains(where: { en in SequenceVersion.aligned.contains { d.needsDifferenceCheck(en, $0) } }) { break }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
             write(String(format: "sequence aligned and checked after %.1f s", Date().timeIntervalSince(started)))
-            var truth: [String: Double] = [:]
+            // Truth: master file name to the pre-master's offset, or to {"offset": …, "clean": …}.
+            var truth: [SequenceVersion: [String: Double]] = [:]
             if args.count > 1, let data = FileManager.default.contents(atPath: args[1]),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                for (k, v) in json { if let n = v as? Double { truth[k] = n } else if let o = v as? [String: Any], let n = o["offset"] as? Double { truth[k] = n } }
+                for (k, v) in json {
+                    if let n = v as? Double { truth[.premaster, default: [:]][k] = n }
+                    if let o = v as? [String: Any] {
+                        if let n = o["offset"] as? Double { truth[.premaster, default: [:]][k] = n }
+                        if let n = o["clean"] as? Double { truth[.clean, default: [:]][k] = n }
+                    }
+                }
             }
-            var within = 0, compared = 0, worst = 0.0
+            var within: [SequenceVersion: Int] = [:], compared: [SequenceVersion: Int] = [:], worst: [SequenceVersion: Double] = [:]
             for entry in e.sequence.entries {
                 let n = numbers[entry.id] ?? ""
-                guard let p = entry.premaster else { write("  \(n) \(entry.title): no pre-master"); continue }
-                let status: String
-                switch d.premasterStatus(entry) {
-                case .none: status = "none"
-                case .missing: status = "missing"
-                case .aligning: status = "aligning"
-                case .notAligned: status = "NOT ALIGNED"
-                case .check: status = "CHECK (file changed, set by hand)"
-                case let .closeCall(_, other): status = String(format: "CLOSE CALL (other %+.5f s, gap %.3f)", other, p.closeCall?.gap ?? -1)
-                case let .aligned(_, byHand): status = byHand ? "aligned by hand" : "aligned"
+                if entry.premaster == nil && entry.clean == nil { write("  \(n) \(entry.title): no pre-master"); continue }
+                for v in SequenceVersion.aligned {
+                    guard let p = entry.source(v) else { continue }
+                    let status: String
+                    switch d.premasterStatus(entry, v) {
+                    case .none: status = "none"
+                    case .missing: status = "missing"
+                    case .aligning: status = "aligning"
+                    case .notAligned: status = "NOT ALIGNED"
+                    case .check: status = "CHECK (file changed, set by hand)"
+                    case let .closeCall(_, other): status = String(format: "CLOSE CALL (other %+.5f s, gap %.3f)", other, p.closeCall?.gap ?? -1)
+                    case let .aligned(_, byHand): status = byHand ? "aligned by hand" : "aligned"
+                    }
+                    var line = String(format: "  %@ %@: %@ %@ offset %@ match %.2f %@", n, entry.title, v.word, p.file.fileName, p.offset.map { String(format: "%+.5f s", $0) } ?? "none", p.confidence ?? -1, status)
+                    if v == .clean, let pair = p.alignedVersions, let m = d.cleanMatches[pair] {
+                        line += " " + PairingSession.cleanText(m)
+                    }
+                    if let t = truth[v]?[entry.file.fileName], let o = p.offset {
+                        let err = abs(o - t) * 1000
+                        compared[v, default: 0] += 1
+                        worst[v] = max(worst[v] ?? 0, err)
+                        if err <= 1 { within[v, default: 0] += 1 }
+                        line += String(format: " truth %+.5f s error %.3f ms %@", t, err, err <= 1 ? "OK" : "OVER 1 ms")
+                    }
+                    if let take = d.take(entry, v) {
+                        for w in take.coverageWarnings { line += " | \(w)" }
+                    }
+                    switch d.premasterDifference(entry, v) {
+                    case let .differs(diff)?: line += " | " + (diff.confirmed ? "difference \(diff.place) CONFIRMED" : diff.warning.uppercased())
+                    case .clean?: line += " | clean"
+                    case .checking?: line += " | checking"
+                    case .failed?: line += " | check FAILED"
+                    case nil: break
+                    }
+                    write(line)
                 }
-                var line = String(format: "  %@ %@: pre-master %@ offset %@ match %.2f %@", n, entry.title, p.file.fileName,
-                                  p.offset.map { String(format: "%+.5f s", $0) } ?? "none", p.confidence ?? -1, status)
-                if let t = truth[entry.file.fileName], let o = p.offset {
-                    let err = abs(o - t) * 1000
-                    compared += 1
-                    worst = max(worst, err)
-                    if err <= 1 { within += 1 }
-                    line += String(format: " truth %+.5f s error %.3f ms %@", t, err, err <= 1 ? "OK" : "OVER 1 ms")
-                }
-                if let take = d.take(entry, .premaster) {
-                    for w in take.coverageWarnings { line += " | \(w)" }
-                }
-                switch d.premasterDifference(entry) {
-                case let .differs(diff)?: line += " | " + (diff.confirmed ? "difference \(diff.place) CONFIRMED" : diff.warning.uppercased())
-                case .clean?: line += " | clean"
-                case .checking?: line += " | checking"
-                case .failed?: line += " | check FAILED"
-                case nil: break
-                }
-                write(line)
             }
-            if compared > 0 { write(String(format: "sequence alignment: %d of %d within 1 ms, worst %.3f ms", within, compared, worst)) }
+            for v in SequenceVersion.aligned {
+                guard let n = compared[v], n > 0 else { continue }
+                write(String(format: "sequence alignment%@: %d of %d within 1 ms, worst %.3f ms", v == .clean ? " (clean)" : "",
+                             within[v] ?? 0, n, worst[v] ?? 0))
+            }
         case "lanes":
             let list = e.sequenceList, rate = e.sequenceTimeline.rate
             let at = e.isPlaying ? e.playback.position : e.playhead
             let lanes = list.compareTracks
             var lag = "single lane"
-            if lanes.count == 2 {
+            if lanes.count >= 2 {
+                // Each lane against the first (the master's): two lanes as before, three with the clean's last.
                 let n = Int(rate / 2), pad = Int(rate / 500)
-                let a = SampleBuffer(channelCount: 2, capacity: n), b = SampleBuffer(channelCount: 2, capacity: n)
                 let renderer = EditListRenderer()
-                renderer.render(list.isolating(lanes[0]), start: at, frames: n, into: a)
-                renderer.render(list.isolating(lanes[1]), start: at, frames: n, into: b)
-                let ma = Array(UnsafeBufferPointer(start: a.channels[0], count: n))
-                let mb = Array(UnsafeBufferPointer(start: b.channels[0], count: n))
-                if ma.contains(where: { $0 != 0 }), mb.contains(where: { $0 != 0 }) {
+                func samples(_ lane: Int) -> [Float] {
+                    let b = SampleBuffer(channelCount: 2, capacity: n)
+                    renderer.render(list.isolating(lanes[lane]), start: at, frames: n, into: b)
+                    return Array(UnsafeBufferPointer(start: b.channels[0], count: n))
+                }
+                let ma = samples(0)
+                lag = (1..<lanes.count).map { i -> String in
+                    let mb = samples(i)
+                    guard ma.contains(where: { $0 != 0 }), mb.contains(where: { $0 != 0 }) else { return "silence in a lane here" }
                     let r = PremasterAlignment.correlations(Array(ma[pad..<(n - pad)]), mb, lags: 2 * pad + 1)
                     let best = r.indices.max { r[$0] < r[$1] } ?? pad
-                    lag = String(format: "lanes apart %.3f ms (r %.3f)", Double(best - pad) / rate * 1000, r[best])
-                } else {
-                    lag = "silence in a lane here"
-                }
+                    return String(format: "%@apart %.3f ms (r %.3f)", lanes.count > 2 ? "lane \(i) " : "lanes ",
+                                  Double(best - pad) / rate * 1000, r[best])
+                }.joined(separator: ", ")
             }
             let playing = e.playingSequenceEntry.flatMap { id in e.sequence.entry(id) }
             write(String(format: "sequence lanes %@: switch %@ engine lane %d playing %@ at %.3f s row '%@' hears %@, %@",
@@ -1699,9 +1989,11 @@ final class SelfTest {
                          e.isPlaying ? "yes" : "no", Double(at) / max(rate, 1), playing?.title ?? "none",
                          playing.map { e.shownVersion($0).title } ?? "-", lag))
         case "align" where args.count >= 3:
+            // align <row> <step> [value] [clean]
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
+            let version: SequenceVersion = args.last == "clean" ? .clean : .premaster
             switch args[2] {
-            case "open": c.presentAlign(id)
+            case "open": c.presentAlign(id, version)
             case "nudge" where args.count > 3: c.alignSession?.nudge(ms: Double(args[3]) ?? 0)
             case "set" where args.count > 3: c.alignSession?.setByHand((Double(args[3]) ?? 0) / 1000)
             case "zoom" where args.count > 3: c.alignSession?.zoom(Int(args[3]) ?? 0)
@@ -1718,25 +2010,27 @@ final class SelfTest {
                 let m = s.match.map { String(format: "%+.4f ms score %.3f", $0.offset * 1000, $0.confidence) } ?? "none"
                 write(String(format: "sequence align %@: sheet offset %+.4f ms, button '%@', match %@, check %@", args[2],
                              s.offset * 1000, s.applyTitle, m, s.needsCheck ? "yes" : "no"))
-            } else if let entry = e.sequence.entry(id), let p = entry.premaster {
+            } else if let entry = e.sequence.entry(id), let p = entry.source(version) {
                 write(String(format: "sequence align %@: closed; row offset %@ %@, status %@; undo '%@'", args[2],
                              p.offset.map { String(format: "%+.4f ms", $0 * 1000) } ?? "none", p.setByHand ? "by hand" : "found",
-                             "\(d.premasterStatus(entry))", d.undoManager.undoActionName))
+                             "\(d.premasterStatus(entry, version))", d.undoManager.undoActionName))
             }
         case "confirm" where args.count >= 2:
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
-            c.rowAction(id, .confirm)
-            write("sequence confirm \(args[1]): status \(e.sequence.entry(id).map { "\(d.premasterStatus($0))" } ?? "?"); undo '\(d.undoManager.undoActionName)'")
+            let version: SequenceVersion = args.last == "clean" ? .clean : .premaster
+            c.rowAction(id, .confirm(version))
+            write("sequence confirm \(args[1]): status \(e.sequence.entry(id).map { "\(d.premasterStatus($0, version))" } ?? "?"); undo '\(d.undoManager.undoActionName)'")
         case "goto" where args.count >= 2:
             guard let r = row(args[1]), let id = r.itemID, let slot = e.sequenceTimeline.slot(id) else { return write("sequence: no row \(args[1])") }
-            c.rowAction(id, .goToDifference)
+            c.rowAction(id, .goToDifference(args.last == "clean" ? .clean : .premaster))
             let rate = e.sequenceTimeline.rate
             write(String(format: "sequence goto %@: playhead %.2f s into the row (%.2f s of the master file)", args[1],
                          Double(e.playhead - slot.position) / rate, Double(e.playhead - slot.position + slot.sourceIn) / rate))
         case "confirmdiff" where args.count >= 2:
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
-            c.rowAction(id, .confirmDifference)
-            let state = e.sequence.entry(id).flatMap { d.premasterDifference($0) }.map { "\($0)" } ?? "none"
+            let version: SequenceVersion = args.last == "clean" ? .clean : .premaster
+            c.rowAction(id, .confirmDifference(version))
+            let state = e.sequence.entry(id).flatMap { d.premasterDifference($0, version) }.map { "\($0)" } ?? "none"
             write("sequence confirmdiff \(args[1]): \(state); undo '\(d.undoManager.undoActionName)'")
         case "tooltip" where args.count >= 2:
             guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
@@ -1747,8 +2041,10 @@ final class SelfTest {
                 guard let sheet = c.pairingSession else { return write("sequence addpre: no sheet") }
                 if args[1] == "ok" { sheet.apply() }
                 c.closePairing()
-                write("sequence addpre \(args[1]): \(e.sequence.entries.filter { $0.premaster != nil }.count) rows with a pre-master; "
-                      + "undo '\(d.undoManager.undoActionName)'")
+                let cleans = e.sequence.entries.filter { $0.clean != nil }.count
+                write("sequence addpre \(args[1]): \(e.sequence.entries.filter { $0.premaster != nil }.count) rows with a pre-master"
+                      + (cleans > 0 || sheet.versions.contains(.clean) ? ", \(cleans) with a clean" : "")
+                      + "; undo '\(d.undoManager.undoActionName)'")
             case "choose" where args.count >= 4:
                 guard let s = c.pairingSession, let r = row(args[2]), let id = r.itemID else { return write("sequence addpre: no sheet or row") }
                 s.choose(id, args[3] == "none" ? nil : s.files.first { $0.lastPathComponent == args[3] })
@@ -1758,8 +2054,7 @@ final class SelfTest {
                 c.presentPairing(args.dropFirst().map { URL(fileURLWithPath: $0) })
                 guard let s = c.pairingSession else { return write("sequence addpre: no sheet") }
                 for _ in 0..<6000 {
-                    let busy = s.searching || s.rows.contains { if case .aligning? = s.result($0) { return true } else { return false } }
-                    if !busy { break }
+                    if !s.busy { break }
                     try await Task.sleep(nanoseconds: 50_000_000)
                 }
                 write(String(format: "sequence addpre: %d files, paired in %.1f s, threshold %.2f", s.files.count,
@@ -1769,8 +2064,7 @@ final class SelfTest {
         case "status":
             for entry in e.sequence.entries {
                 let issues = e.shownSequenceIssues().filter { $0.entryID == entry.id }.map(\.detail)
-                let versions = entry.premaster == nil ? "M" : "M P"
-                write("  \(numbers[entry.id] ?? "") \(entry.title) [\(versions)] shows \(e.shownVersion(entry).title) "
+                write("  \(numbers[entry.id] ?? "") \(entry.title) [\(entry.versionBadge)] shows \(e.shownVersion(entry).title) "
                       + "\(SequenceChecks.fullFormatText(e.shownFile(entry))) checks: \(issues.joined(separator: "; "))")
             }
         default:

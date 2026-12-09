@@ -5,10 +5,19 @@ import Foundation
 /// A name is read as title, revision, and what follows: in "First Patch 09 Rev Sep26 Master" the title is "First
 /// Patch", the revision 09 (the last plain number before the version word, not the first word, which is a track
 /// number), and "Rev Sep26 Master" is ignored. The version words are master, premaster, pre-master, pre master,
-/// pre_master and mst, as whole words in any case; whatever follows them is ignored too. A name without a version word
-/// is read whole the same way.
+/// pre_master, mst and clean, as whole words in any case; whatever follows them is ignored too. A name without a
+/// version word is read whole the same way.
+///
+/// Add Versions… offers a file with "clean" in its name (a whole word) for the clean slot, every other for the
+/// pre-master slot.
 public enum PremasterPairing {
-    static let versionWords = ["pre-master", "pre_master", "pre master", "premaster", "master", "mst"]
+    static let versionWords = ["pre-master", "pre_master", "pre master", "premaster", "master", "mst", "clean"]
+
+    /// The slot a file is offered for, by its name.
+    public static func slot(_ fileName: String) -> SequenceVersion {
+        let words = ((fileName as NSString).deletingPathExtension).lowercased().split { !$0.isLetter }
+        return words.contains("clean") ? .clean : .premaster
+    }
 
     /// Audio file extensions a folder is searched for.
     public static let audioExtensions: Set<String> = ["wav", "wave", "aif", "aiff", "aifc", "flac", "caf", "m4a", "mp3"]

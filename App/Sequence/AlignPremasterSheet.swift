@@ -2,12 +2,15 @@ import AppKit
 import SwiftUI
 import TapeCore
 
-/// Align Pre-master…: one row's master and pre-master stacked at the same musical time. The pre-master is dragged,
-/// typed or nudged into place; Find Again runs the automatic match. Nothing changes until Set Offset (or Confirm).
+/// Align Pre-master… (or Align Clean…): one row's master and pre-master (or clean version) stacked at the same
+/// musical time. The lower one is dragged, typed or nudged into place; Find Again runs the automatic match. Nothing
+/// changes until Set Offset (or Confirm).
 @MainActor
 final class AlignSession: ObservableObject {
     let editor: EditorController
     let entryID: UUID
+    /// `.premaster` or `.clean`.
+    let version: SequenceVersion
     /// Seconds: where the master's first sample lies in the pre-master.
     @Published var offset: Double
     /// The view: master time (seconds from the master's first sample) at the left edge, and seconds across.
@@ -28,14 +31,15 @@ final class AlignSession: ObservableObject {
 
     static let spans: [Double] = [30, 10, 2, 0.5, 0.1, 0.02]
 
-    init?(editor: EditorController, entryID: UUID) {
+    init?(editor: EditorController, entryID: UUID, version: SequenceVersion = .premaster) {
         let doc = editor.document
-        guard let e = editor.sequence.entry(entryID), let p = e.premaster, doc.currentPremaster(e) != nil else { return nil }
+        guard let e = editor.sequence.entry(entryID), let p = e.source(version), doc.currentFile(e, version) != nil else { return nil }
         self.editor = editor
         self.entryID = entryID
+        self.version = version
         original = p.offset
         originalByHand = p.setByHand
-        needsCheck = doc.needsCheck(e)
+        needsCheck = doc.needsCheck(e, version)
         offset = p.offset ?? 0
         if let o = p.offset, let c = p.confidence { match = (o, c) }
         if !p.setByHand { other = p.closeCall?.other }
@@ -46,7 +50,7 @@ final class AlignSession: ObservableObject {
 
     var entry: SequenceEntry? { editor.sequence.entry(entryID) }
     var masterFile: SequenceFile? { entry.map { editor.document.currentFile($0) } }
-    var premasterFile: SequenceFile? { entry.flatMap { editor.document.currentPremaster($0) } }
+    var premasterFile: SequenceFile? { entry.flatMap { editor.document.currentFile($0, version) } }
     var rate: Double { editor.sequenceTimeline.rate }
 
     func loaded(_ file: SequenceFile?) -> LoadedSource? { file.flatMap { editor.document.sequenceSources[$0.versionID] } }
@@ -92,7 +96,7 @@ final class AlignSession: ObservableObject {
         error = nil
         Task {
             do {
-                let m = try await editor.document.findOffset(e)
+                let m = try await editor.document.findOffset(e, version)
                 found = m
                 match = (m.offset, m.confidence)
                 other = m.alternative
@@ -109,11 +113,11 @@ final class AlignSession: ObservableObject {
     func apply() {
         let doc = editor.document
         if changed {
-            if usesFound, let found { doc.applyFoundOffset(entryID, found) } else { doc.setPremasterOffset(entryID, offset: offset) }
+            if usesFound, let found { doc.applyFoundOffset(entryID, version, found) } else { doc.setPremasterOffset(entryID, version, offset: offset) }
         } else if usesFound, let found {
-            doc.applyFoundOffset(entryID, found)
+            doc.applyFoundOffset(entryID, version, found)
         } else if needsCheck {
-            doc.confirmAlignment([entryID])
+            doc.confirmAlignment([entryID], version)
         }
     }
 
@@ -165,9 +169,9 @@ struct AlignPremasterSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Align Pre-master: \(session.entry?.title ?? "")").font(.headline)
-            Text("Drag the pre-master (below) until it lines up with the master (above). Arrow keys move it by 1 ms, "
-                 + "with Shift by 10 ms. Nothing is shifted or stretched: this only says where the master's first sample lies in the pre-master.")
+            Text("Align \(session.version.title): \(session.entry?.title ?? "")").font(.headline)
+            Text("Drag the \(session.version.word) (below) until it lines up with the master (above). Arrow keys move it by 1 ms, "
+                 + "with Shift by 10 ms. Nothing is shifted or stretched: this only says where the master's first sample lies in the \(session.version.word).")
                 .font(.system(size: 11)).foregroundStyle(Color.tapeSecondary).fixedSize(horizontal: false, vertical: true)
             lanes
             controls
@@ -260,7 +264,7 @@ struct AlignPremasterSheet: View {
         }
         lane(session.masterFile, shift: 0, top: 0, color: .white.opacity(0.75), label: "MASTER  \(session.masterFile?.fileName ?? "")")
         lane(session.premasterFile, shift: session.offset, top: half, color: Color(nsColor: Theme.accent),
-             label: "PRE-MASTER  \(session.premasterFile?.fileName ?? "")  (drag)")
+             label: "\(session.version.title.uppercased())  \(session.premasterFile?.fileName ?? "")  (drag)")
         ctx.fill(Path(CGRect(x: 0, y: half, width: size.width, height: 1)), with: .color(.white.opacity(0.25)))
         // Time marks, master time.
         let step = Self.tickStep(session.span)

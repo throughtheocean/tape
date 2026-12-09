@@ -1,4 +1,5 @@
 import AppKit
+import TapeCore
 
 /// Menu bar. Every editor command lives here with its key, so all of it is keyboard reachable.
 @MainActor
@@ -117,13 +118,21 @@ enum MainMenu {
         sequence.addItem(.separator())
         item(sequence, "Insert Side Break", #selector(MainWindowController.toggleSideBreak(_:)), "")
         item(sequence, "Match Loudness", #selector(MainWindowController.toggleMatchLoudness(_:)), "m", [])
-        item(sequence, "Play Pre-masters", #selector(MainWindowController.toggleSequenceVersion(_:)), "v", [])
+        sequence.addItem(.separator())
+        for (index, version) in SequenceVersion.allCases.enumerated() {
+            item(sequence, "Play \(version.title)", #selector(MainWindowController.playSequenceVersion(_:)), "\(index + 1)", []).tag = index
+        }
+        item(sequence, "Switch Back", #selector(MainWindowController.toggleSequenceVersion(_:)), "v", [])
         sequence.addItem(.separator())
         item(sequence, "Replace File…", #selector(MainWindowController.replaceSequenceFile(_:)), "i", [.command, .shift])
+        item(sequence, "Use File Name as Title", #selector(MainWindowController.useFileNameAsTitle(_:)), "")
         item(sequence, "Set Pre-master…", #selector(MainWindowController.setSequencePremaster(_:)), "")
         item(sequence, "Remove Pre-master", #selector(MainWindowController.removeSequencePremaster(_:)), "")
-        item(sequence, "Add Pre-masters…", #selector(MainWindowController.addSequencePremasters(_:)), "")
+        item(sequence, "Set Clean…", #selector(MainWindowController.setSequenceClean(_:)), "")
+        item(sequence, "Remove Clean", #selector(MainWindowController.removeSequenceClean(_:)), "")
+        item(sequence, "Add Versions…", #selector(MainWindowController.addSequencePremasters(_:)), "")
         item(sequence, "Align Pre-master…", #selector(MainWindowController.alignSequencePremaster(_:)), "")
+        item(sequence, "Align Clean…", #selector(MainWindowController.alignSequenceClean(_:)), "")
         item(sequence, "Confirm Alignment", #selector(MainWindowController.confirmSequenceAlignment(_:)), "")
         item(sequence, "Show in Finder", #selector(MainWindowController.showSequenceFileInFinder(_:)), "")
 

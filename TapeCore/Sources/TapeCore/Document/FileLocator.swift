@@ -180,7 +180,8 @@ extension SequenceOperations {
     /// - `.changed`: only the place changes; the row keeps the stamp it knew, so the check on disk finds a changed
     ///   file and everything a changed file does follows (File changed, aligned or checked again, confirmations gone).
     /// - `.other`: as Locate always did (trims and fades scale on another rate, as Replace File does).
-    public static func relocate(_ sequence: inout TapeSequence, id: UUID, version: SequenceVersion, to file: SequenceFile,
+    /// Only for a sequence outside a project: a project's rows change files through `Project.relocate`.
+    static func relocate(_ sequence: inout TapeSequence, id: UUID, version: SequenceVersion, to file: SequenceFile,
                                 as kind: FileLocator.Relocation) {
         guard let entry = sequence.entry(id) else { return }
         func placed(_ known: SequenceFile) -> SequenceFile {
@@ -200,19 +201,23 @@ extension SequenceOperations {
                 return
             }
             replaceFile(&sequence, id: id, with: file)
-            if kind == .same { sequence.updateEntry(id) { $0.premaster?.carryOver(from: old, to: file.contentID) } }
-        case .premaster:
-            guard let p = entry.premaster else { return }
-            let old = p.file.contentID
-            sequence.updateEntry(id) { e in
-                switch kind {
-                case .changed: e.premaster?.file = placed(p.file)
-                case .same:
-                    e.premaster?.file = file
-                    e.premaster?.carryOver(from: old, to: file.contentID)
-                case .other: e.premaster?.file = file
+            if kind == .same {
+                sequence.updateEntry(id) {
+                    $0.premaster?.carryOver(from: old, to: file.contentID)
+                    $0.clean?.carryOver(from: old, to: file.contentID)
                 }
             }
+        case .premaster, .clean:
+            guard var p = entry.source(version) else { return }
+            let old = p.file.contentID
+            switch kind {
+            case .changed: p.file = placed(p.file)
+            case .same:
+                p.file = file
+                p.carryOver(from: old, to: file.contentID)
+            case .other: p.file = file
+            }
+            sequence.updateEntry(id) { $0.setSource(version, p) }
         }
     }
 }
@@ -239,15 +244,7 @@ extension Project {
                 p.sources[i].relativePath = nil
             }
         }
-        guard var s = p.sequence else { return p }
-        for e in s.entries {
-            s.updateEntry(e.id) { e in
-                // A file inside the package itself has `inPackage` instead.
-                e.file.relativePath = e.file.inPackage == nil ? FileLocator.relativePath(e.file.path, under: folder) : nil
-                if let f = e.premaster?.file { e.premaster?.file.relativePath = f.inPackage == nil ? FileLocator.relativePath(f.path, under: folder) : nil }
-            }
-        }
-        p.sequence = s
+        p.setRelativePaths(under: folder)
         return p
     }
 }

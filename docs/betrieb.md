@@ -2,12 +2,23 @@
 
 ## Release
 
-1. Bump `MARKETING_VERSION` (what users see, for example 0.11.0) and `CURRENT_PROJECT_VERSION` (a build number, always up by one) in `project.yml`.
+1. Check `MARKETING_VERSION` (what users see, for example 0.11.0; already raised with every change, see Versions) and bump `CURRENT_PROJECT_VERSION` (a build number, always up by one) in `project.yml`.
 2. Commit, then tag: `git tag v<version>`, for example `git tag v0.11.0`.
 3. `scripts/release.sh`. It stops on uncommitted changes to tracked files, builds Release, copies `Tape.app` to `dist/`, signs it with the Developer ID identity it finds in the keychain (Hardened Runtime, secure timestamp, the app's entitlements), checks the signature, sends a zip to Apple's notary service and waits, staples the ticket, checks it with `spctl`, zips the stapled app, then builds a DMG and signs, notarizes, staples and checks that too. It is safe to run again; it replaces the files of the same version in `dist/`.
 4. The results are `dist/Tape-<version>.zip` and `dist/Tape-<version>.dmg`. `spctl` must print `accepted` and `source=Notarized Developer ID`; the script stops otherwise. `dist/` is not committed.
 
 If notarization does not say `Accepted`, the script prints the notary log and stops. By hand: `xcrun notarytool log <submission id> --keychain-profile notary`.
+
+## Versions
+
+Every change to the app raises `MARKETING_VERSION` in `project.yml`, in the same piece of work, without being asked:
+
+- a fix or a small change: the third number (0.12.0 to 0.12.1),
+- a new feature or a new mode: the second number (0.12.1 to 0.13.0).
+
+Docs-only changes do not count. Regenerate the project after the change (`xcodegen generate -q`).
+
+Every report ends with the version and what About shows.
 
 ## Install on another Mac
 

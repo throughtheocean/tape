@@ -8,6 +8,16 @@ extension TapeDocument {
         case source(UUID)
         case master(UUID)
         case premaster(UUID)
+        case clean(UUID)
+
+        /// The slot of `version` of row `id`.
+        static func of(_ id: UUID, _ version: SequenceVersion) -> FileSlot {
+            switch version {
+            case .master: return .master(id)
+            case .premaster: return .premaster(id)
+            case .clean: return .clean(id)
+            }
+        }
     }
 
     struct MissingFile {
@@ -53,7 +63,8 @@ extension TapeDocument {
         return !FileManager.default.fileExists(atPath: package.resolve(s).path)
     }
 
-    /// Timeline sources not there, then masters and pre-masters the last check of the sequence found missing.
+    /// Timeline sources not there, then masters, pre-masters and clean versions the last check of the sequence found
+    /// missing.
     var missingFiles: [MissingFile] {
         var out: [MissingFile] = []
         for s in project.sources where isSourceMissing(s) {
@@ -64,8 +75,9 @@ extension TapeDocument {
         }
         for e in sequence.entries {
             if isMissing(e) { out.append(MissingFile(slot: .master(e.id), wanted: .init(path: e.file.path, identity: .file(size: e.file.size, modified: e.file.modified)))) }
-            if isPremasterMissing(e), let p = e.premaster {
-                out.append(MissingFile(slot: .premaster(e.id), wanted: .init(path: p.file.path, identity: .file(size: p.file.size, modified: p.file.modified))))
+            for v in SequenceVersion.aligned {
+                guard isMissing(e, v), let p = e.source(v) else { continue }
+                out.append(MissingFile(slot: .of(e.id, v), wanted: .init(path: p.file.path, identity: .file(size: p.file.size, modified: p.file.modified))))
             }
         }
         return out
@@ -133,12 +145,11 @@ extension TapeDocument {
                 case let .source(id):
                     guard let i = p.sources.firstIndex(where: { $0.id == id }) else { continue }
                     p.sources[i].location = .external(path: url.path, bookmark: TapePackage.bookmark(for: url))
-                case let .master(id), let .premaster(id):
-                    guard var s = p.sequence, let f = files[slot], let entry = s.entry(id) else { continue }
-                    let version: SequenceVersion = slot == .master(id) ? .master : .premaster
-                    guard let was = version == .master ? entry.file : entry.premaster?.file else { continue }
-                    SequenceOperations.relocate(&s, id: id, version: version, to: f, as: .of(url, for: was))
-                    p.sequence = s
+                case let .master(id), let .premaster(id), let .clean(id):
+                    guard let f = files[slot], let entry = p.sequence?.entry(id) else { continue }
+                    let version: SequenceVersion = slot == .master(id) ? .master : slot == .premaster(id) ? .premaster : .clean
+                    guard let was = version == .master ? entry.file : entry.source(version)?.file else { continue }
+                    p.relocate(row: id, version, to: f, as: .of(url, for: was))
                 }
             }
         }

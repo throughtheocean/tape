@@ -213,16 +213,19 @@ final class EditorController: ObservableObject {
             documentChanged()
         }
     }
-    /// Master or Pre-master: what the whole sequence plays and the rows show. Playback keeps running; the engine
+    /// Master, Pre-master or Clean: what the whole sequence plays and the rows show. Playback keeps running; the engine
     /// crossfades to the other lane like the version compare.
     @Published var sequenceVersion: SequenceVersion = .master {
         didSet {
             guard oldValue != sequenceVersion else { return }
+            previousSequenceVersion = oldValue
             updateCompareLane()
             saveView()
             needsDisplay?()
         }
     }
+    /// The position the switch was in before: V goes back to it, so any two positions can be compared with one key.
+    var previousSequenceVersion: SequenceVersion = .premaster
     /// The track slot playback was in at the last display tick.
     var lastPlayedSlot: Int?
 
@@ -243,7 +246,10 @@ final class EditorController: ObservableObject {
 
     private func updateCompareLane() {
         if sequenceMode {
-            playback.compareLane = sequenceVersion == .premaster && !sequenceList.compareTracks.isEmpty ? 1 : 0
+            let lanes = sequenceList.compareTracks
+            let lane = sequenceVersion == .master ? SequenceTimeline.masterLane
+                : sequenceVersion == .premaster ? SequenceTimeline.premasterLane : SequenceTimeline.cleanLane
+            playback.compareLane = lanes.firstIndex(of: lane) ?? (sequenceVersion == .master || lanes.isEmpty ? 0 : lanes.count - 1)
         } else {
             playback.compareLane = compareSlot ?? 0
         }
@@ -377,18 +383,24 @@ final class EditorController: ObservableObject {
         }
         let gains = sequenceListeningGains(.master), preGains = sequenceListeningGains(.premaster)
         let withPremasters = sequence.entries.contains { doc.take($0, .premaster) != nil }
-        if withPremasters {
-            // Both versions render side by side; the switch picks the lane heard.
+        let withCleans = sequence.entries.contains { doc.take($0, .clean) != nil }
+        if withPremasters || withCleans {
+            // The versions render side by side; the switch picks the lane heard.
+            func part(_ v: SequenceVersion, _ gains: [UUID: Double]) -> (SequenceEntry) -> SequenceTimeline.LanePart? {
+                { e in
+                    guard let take = doc.take(e, v), let id = source(take.file), let offset = e.source(v)?.offset else { return nil }
+                    return .init(sourceID: id, offset: offset, gainDB: gains[e.id] ?? 0)
+                }
+            }
+            let cleanGains = withCleans ? sequenceListeningGains(.clean) : [:]
             let regions = sequenceTimeline.laneRegions(sequence, master: { e in
                 guard !doc.isMissing(e), let id = source(doc.currentFile(e)) else { return nil }
                 return .init(sourceID: id, gainDB: gains[e.id] ?? 0)
-            }, premaster: { e in
-                guard let take = doc.take(e, .premaster), let id = source(take.file), let offset = e.premaster?.offset else { return nil }
-                return .init(sourceID: id, offset: offset, gainDB: preGains[e.id] ?? 0)
-            })
-            sequenceList = EditList(regions: regions, sources: sources, channelCount: 2,
-                                    tracks: [TrackMix(id: SequenceTimeline.masterLane), TrackMix(id: SequenceTimeline.premasterLane)])
-                .comparing([SequenceTimeline.masterLane, SequenceTimeline.premasterLane])
+            }, premaster: part(.premaster, preGains), clean: withCleans ? part(.clean, cleanGains) : nil)
+            var lanes = [SequenceTimeline.masterLane, SequenceTimeline.premasterLane]
+            if withCleans { lanes.append(SequenceTimeline.cleanLane) }
+            sequenceList = EditList(regions: regions, sources: sources, channelCount: 2, tracks: lanes.map { TrackMix(id: $0) })
+                .comparing(lanes)
         } else {
             var regions = sequenceTimeline.regions(sequence) { e in
                 guard !doc.isMissing(e) else { return nil }
@@ -400,10 +412,14 @@ final class EditorController: ObservableObject {
         sequenceSelection = sequenceSelection.filter { sequence.itemIndex($0) != nil }
     }
 
-    /// The version a row plays and shows now: the pre-master when the switch is on Pre-master and the row has an
-    /// aligned one, else its master.
-    func shownVersion(_ entry: SequenceEntry) -> SequenceVersion {
-        sequenceVersion == .premaster && document.take(entry, .premaster) != nil ? .premaster : .master
+    /// The version a row plays and shows now: the one the switch is on when the row has it aligned; on Clean without
+    /// one, its pre-master; else its master.
+    func shownVersion(_ entry: SequenceEntry) -> SequenceVersion { shownVersion(entry, sequenceVersion) }
+
+    func shownVersion(_ entry: SequenceEntry, _ position: SequenceVersion) -> SequenceVersion {
+        if position == .clean, document.take(entry, .clean) != nil { return .clean }
+        if position != .master, document.take(entry, .premaster) != nil { return .premaster }
+        return .master
     }
 
     private func configureEngineIfNeeded() {

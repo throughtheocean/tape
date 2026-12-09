@@ -1,0 +1,139 @@
+# Handover step 1: the clean version. Model, alignment, the three-way switch, adding.
+# Media: python3 scripts/selftest/make-handover-album.py (twelve masters in /tmp/tape-handover/masters; twelve
+# pre-masters, eight cleans and another revision's clean in /tmp/tape-handover/versions; true offsets in truth.json).
+# Done when the 12 tracks, 8 of them with a clean, pair from the one folder in Add Versions…, all offsets land within
+# 1 ms, and the three positions switch while playing without a stop.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+
+# Add Versions…: one folder, a column per slot; the cleans go to the clean slot, Rev 08's clean is left out.
+sequence addpre /tmp/tape-handover/versions
+snapshot /tmp/tape-handover-pairing.png
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+sequence status
+sequence tooltip 1
+sequence tooltip 6
+
+# The three positions, each measured; a row without a clean plays its pre-master on Clean and says so.
+sequence measured on Master
+sequence version clean
+sequence measured on Clean
+sequence status
+snapshot /tmp/tape-handover-clean.png
+sequence version premaster
+sequence measured on Pre-master
+key m
+sequence measured Match Loudness on Pre-master (quietest of all versions)
+sequence version clean
+sequence measured Match Loudness on Clean
+key m
+sequence version master
+
+# The keys through the menus' real key matching: 1, 2, 3 and V (back to the position before).
+keyevent 3
+sequence lanes after key 3
+keyevent 2
+sequence lanes after key 2
+keyevent 1
+sequence lanes after key 1
+keyevent v
+sequence lanes after V (back to Pre-master)
+keyevent v
+sequence lanes after V again (Master)
+
+# Switching while playing: every pair of positions, playback goes on, the lanes sit on the same sample.
+sequence wave 2 0.4
+wait 1.5
+sequence lanes playing, Master
+key 3
+sequence lanes Master to Clean
+wait 0.5
+key 2
+sequence lanes Clean to Pre-master
+wait 0.5
+key 3
+sequence lanes Pre-master to Clean
+wait 0.5
+key 1
+sequence lanes Clean to Master
+wait 0.5
+key 2
+sequence lanes Master to Pre-master
+wait 0.5
+key 1
+sequence lanes Pre-master to Master
+sequence wave 6 0.5
+wait 0.5
+key 3
+sequence lanes in 06 (no clean) on Clean: plays its pre-master
+sequence wave 9 0.5
+wait 0.5
+sequence lanes in 09 (96 kHz clean) on Clean
+key space
+key 1
+
+# Align Clean…: the sheet for the clean, Cancel changes nothing; Confirm on a clean.
+sequence click 3
+sequence align 3 open clean
+snapshot /tmp/tape-handover-align-clean.png
+sequence align 3 nudge 1 clean
+sequence align 3 cancel clean
+sequence align 3 open clean
+sequence align 3 nudge 2 clean
+sequence align 3 ok clean
+sequence aligned set by hand on 03's clean
+sequence align 3 open clean
+sequence align 3 find clean
+sequence align 3 ok clean
+
+# A drop onto a row asks; the file's name picks the default button.
+sequence droprow 6 "/tmp/tape-handover/versions/01 Night Drive clean.wav"
+sheet Cancel
+sequence droprow 6 "/tmp/tape-handover/versions/08 Lantern premaster.wav"
+sheet Cancel
+# Remove Clean, then the drop puts it back: Set as Clean, aligned again, the title as it was.
+sequence click 1
+menu Remove Clean
+sequence status
+sequence droprow 1 "/tmp/tape-handover/versions/01 Night Drive clean.wav"
+sheet Set as Clean
+sequence aligned /tmp/tape-handover/truth.json
+sequence status
+
+# The same track twice in the sequence: both rows have the clean.
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav"
+sequence waitloaded
+sequence status
+key cmd+z
+
+# Missing: the clean gone (a copy elsewhere, the original deleted) is counted, said on the row, and located.
+shell mkdir -p /tmp/tape-handover/elsewhere
+shell cp -p "/tmp/tape-handover/versions/05_Glass_House_CLEAN.wav" "/tmp/tape-handover/elsewhere/05_Glass_House_CLEAN.wav"
+shell rm "/tmp/tape-handover/versions/05_Glass_House_CLEAN.wav"
+sequence checkfiles
+missing
+sequence version clean
+sequence status
+snapshot /tmp/tape-handover-missing.png
+sequence version master
+locatehand clean 5 "/tmp/tape-handover/elsewhere/05_Glass_House_CLEAN.wav"
+missing
+sequence aligned /tmp/tape-handover/truth.json
+shell cp -p "/tmp/tape-handover/elsewhere/05_Glass_House_CLEAN.wav" "/tmp/tape-handover/versions/05_Glass_House_CLEAN.wav"
+
+# Save Self-contained Copy takes the cleans too.
+shell rm -rf /tmp/tape-handover/Copies
+shell mkdir -p /tmp/tape-handover/Copies
+selfcontained /tmp/tape-handover/Copies/Handover.tape
+shell /bin/sh -c "find /tmp/tape-handover/Copies/Handover.tape -iname '*clean*.wav' | wc -l"
+
+# Kept with the document, the switch on Clean too.
+sequence version clean
+sequence reopen
+sequence aligned /tmp/tape-handover/truth.json
+sequence status
+quit

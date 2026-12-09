@@ -1,0 +1,58 @@
+# Handover step 3: my masters as reference, next to pre-masters and cleans.
+# Media: python3 scripts/selftest/make-handover-album.py (see handover-step1-clean.txt; 06's pre-master is 44.1 kHz
+# against a 48 kHz master, 09's clean 96 kHz). Exports go to /tmp/tape-handover/Export3.
+# Done when all three boxes give 12 pre-masters, 8 cleans and 12 reference masters; the files of each track are as long
+# to the millisecond; every reference sample outside a trim or fade equals the master; with the box off there is no
+# reference-masters/ and no line about it; a track without a pre-master blocks with the box on; a cancelled export
+# leaves no folder.
+shell rm -rf /tmp/tape-handover/Export3
+shell mkdir -p /tmp/tape-handover/Export3
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+
+# Two sides (A 01 to 05, B 06 to 12; rows count the break). Trims and fades on 02 and on 06 (44.1 kHz pre-master).
+sequence click 5
+key b
+sequence handle 2 trimStart 30
+sequence handle 2 fadeIn 40
+sequence handle 7 trimEnd -40
+sequence handle 7 fadeOut -40
+sequence entry 2
+sequence entry 7
+sequence aligned /tmp/tape-handover/truth.json
+
+# All three: pre-masters, cleans, reference masters. The note is offered with the reference sentence at its end.
+sequence premaster /tmp/tape-handover/Export3 reference snapshot
+
+# Remembered, and a cancel leaves nothing behind.
+sequence premaster /tmp/tape-handover/Export3 tracks reference cancel
+
+# Off: no reference-masters/, no line about it. The note stored with the first export still names them: warned.
+sequence premaster /tmp/tape-handover/Export3 tracks
+sequence premaster /tmp/tape-handover/Export3 tracks noclean
+# A note edited in the sheet is mine: no warning.
+sequence premaster /tmp/tape-handover/Export3 tracks noclean editnote
+
+# A changed master blocks only as reference, with the row named.
+shell cp -p "/tmp/tape-handover/masters/08 Lantern - Master.wav" /tmp/tape-handover/lantern-dates.wav
+shell touch "/tmp/tape-handover/masters/08 Lantern - Master.wav"
+sequence checkfiles
+sequence aligned /tmp/tape-handover/truth.json
+sequence premaster /tmp/tape-handover/Export3 tracks reference
+sequence premaster /tmp/tape-handover/Export3 tracks
+shell touch -r /tmp/tape-handover/lantern-dates.wav "/tmp/tape-handover/masters/08 Lantern - Master.wav"
+sequence checkfiles
+sequence aligned /tmp/tape-handover/truth.json
+
+# A track without a pre-master blocks, box on or off: a master never stands in for one.
+sequence click 4
+menu Remove Pre-master
+sequence premaster /tmp/tape-handover/Export3 tracks reference
+sequence premaster /tmp/tape-handover/Export3 tracks
+quit

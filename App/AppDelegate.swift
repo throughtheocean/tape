@@ -199,7 +199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Self-test: saves, closes the window without discarding the package, and opens the package again.
-    func reopen(_ controller: MainWindowController) throws -> MainWindowController {
+    /// `closed`: runs while the document is closed (a file renamed then).
+    func reopen(_ controller: MainWindowController, closed: () throws -> Void = {}) throws -> MainWindowController {
         let url = controller.tapeDocument.package.url
         controller.editor.playback.shutdown()
         controller.tapeDocument.saveNow()
@@ -207,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.tapeDocument.releaseLock()
         controllers.removeAll { $0 === controller }
         controller.window?.orderOut(nil)
+        try closed()
         let document = try TapeDocument(package: TapePackage(url: url))
         if case let .acquired(lock) = PackageLock.acquire(url) { document.lock = lock }
         return show(document)

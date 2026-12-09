@@ -48,7 +48,7 @@ public struct SelfContainedCopy: Sendable {
         }
         for e in project.sequence?.entries ?? [] {
             add(e.file.path, sequenceFile(e.file), name: e.file.fileName)
-            if let p = e.premaster?.file { add(p.path, sequenceFile(p), name: p.fileName) }
+            for p in SequenceVersion.aligned.compactMap({ e.source($0)?.file }) { add(p.path, sequenceFile(p), name: p.fileName) }
         }
         // Below the deepest folder they all share; the same file under two keys is copied once.
         let folders = externals.map { Self.components($0.url.deletingLastPathComponent()) }
@@ -105,15 +105,7 @@ public struct SelfContainedCopy: Sendable {
             out.inPackage = item.inPackage
             return out
         }
-        if var s = p.sequence {
-            for e in s.entries {
-                s.updateEntry(e.id) { e in
-                    e.file = placed(e.file)
-                    if let f = e.premaster?.file { e.premaster?.file = placed(f) }
-                }
-            }
-            p.sequence = s
-        }
+        for id in p.facts.files.keys { p.updateFile(id) { $0 = placed($0) } }
         return p
     }
 

@@ -61,49 +61,36 @@ final class TapeDocument: ObservableObject {
             p.sources[i].location = .external(path: url.path, bookmark: TapePackage.bookmark(for: url))
             followed = true
         }
-        guard var s = p.sequence else { return (p, followed) }
+        let files = p.sequenceFileIDs
         // A file in a self-contained copy is where the copy is now, whatever path was saved. A disk that keeps dates
         // only to the second or two (exFAT, FAT, HFS+) rounds them when the copy is written or moved there: the same
         // size and a date within the tolerance is the same file, taken with the date the disk shows.
-        func inside(_ f: SequenceFile, _ id: UUID, _ version: SequenceVersion) {
-            guard let place = f.inPackage else { return }
+        for id in files {
+            guard let f = p.facts.files[id], let place = f.inPackage else { continue }
             let url = package.appendingPathComponent(place)
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
             let moved = url.standardizedFileURL.path != URL(fileURLWithPath: f.path).standardizedFileURL.path
             var now = f
             if let disk = try? FileStamp(url: url), disk.size == f.size, !disk.matches(f.stamp),
                abs(disk.modified.timeIntervalSince(f.modified)) <= FileLocator.dateTolerance, let read = try? SequenceFile.read(url) {
-                SequenceOperations.relocate(&s, id: id, version: version, to: read, as: .same)
-                now = (version == .master ? s.entry(id)?.file : s.entry(id)?.premaster?.file) ?? read
+                p.relocate(id, to: read, as: .same)
+                now = p.facts.files[id] ?? read
                 now.inPackage = f.inPackage
                 now.origin = f.origin
             } else if !moved {
-                return
+                continue
             }
             now.path = url.path
             now.bookmark = nil
-            s.updateEntry(id) { e in
-                if version == .master { e.file = now } else { e.premaster?.file = now }
-            }
+            p.updateFile(id) { $0 = now }
             followed = true
         }
-        for e in s.entries {
-            inside(e.file, e.id, .master)
-            if let pre = e.premaster?.file { inside(pre, e.id, .premaster) }
+        for id in files {
+            guard let f = p.facts.files[id], let url = there(f.path, f.relativePath, .file(size: f.size, modified: f.modified)),
+                  let read = try? SequenceFile.read(url) else { continue }
+            p.relocate(id, to: read, as: .of(url, for: f))
+            followed = true
         }
-        for e in s.entries {
-            if let url = there(e.file.path, e.file.relativePath, .file(size: e.file.size, modified: e.file.modified)),
-               let f = try? SequenceFile.read(url) {
-                SequenceOperations.relocate(&s, id: e.id, version: .master, to: f, as: .of(url, for: e.file))
-                followed = true
-            }
-            if let pre = e.premaster?.file, let url = there(pre.path, pre.relativePath, .file(size: pre.size, modified: pre.modified)),
-               let f = try? SequenceFile.read(url) {
-                SequenceOperations.relocate(&s, id: e.id, version: .premaster, to: f, as: .of(url, for: pre))
-                followed = true
-            }
-        }
-        p.sequence = s
         return (p, followed)
     }
 
@@ -227,7 +214,7 @@ final class TapeDocument: ObservableObject {
         }
         guard !files.isEmpty else { return OwnAudio() }
         var sources = project.sources, played = Set(project.regions.map(\.sourceId))
-        for f in project.sequence?.entries.flatMap({ [$0.file] + ($0.premaster.map { [$0.file] } ?? []) }) ?? [] {
+        for f in project.sequence?.entries.flatMap({ e in [e.file] + SequenceVersion.aligned.compactMap { e.source($0)?.file } }) ?? [] {
             guard let inside = f.inPackage else { continue }
             let ref = SourceRef(name: f.fileName, location: .package(fileName: "../" + inside), sampleRate: f.sampleRate,
                                 channelCount: f.channelCount, frameCount: f.frameCount, origin: f.origin)
@@ -336,7 +323,12 @@ final class TapeDocument: ObservableObject {
         replaceProject(final, actionName: name)
     }
 
+    /// Rows whose title Replace File left as entered by hand, for "Title kept: entered by hand" in their status line
+    /// until the next edit (or undo).
+    @Published var titleKept: Set<UUID> = []
+
     private func replaceProject(_ next: Project, actionName: String) {
+        titleKept = []
         let previous = project
         project = next
         earlierSources.formUnion(next.sources)
@@ -355,7 +347,7 @@ final class TapeDocument: ObservableObject {
     }
 
     private static func sequenceFiles(_ p: Project) -> [String] {
-        p.sequence?.entries.flatMap { [$0.file.path, $0.premaster?.file.path ?? ""] } ?? []
+        p.sequence?.entries.flatMap { [$0.file.path, $0.premaster?.file.path ?? "", $0.clean?.file.path ?? ""] } ?? []
     }
 
     private func changed() {
@@ -760,65 +752,76 @@ final class TapeDocument: ObservableObject {
         return ids
     }
 
-    /// A change of the sequence that is not an edit and is not undone: a moved file found again, a changed file
-    /// taken as played.
-    func updateSequenceSilently(_ change: (inout TapeSequence) -> Void) {
-        guard var s = project.sequence else { return }
-        change(&s)
-        guard s != project.sequence else { return }
-        project.sequence = s
+    /// A change of files or alignments that is not an edit and is not undone: a moved file found again, a changed
+    /// file taken as played, an offset found in the background.
+    func updateFactsSilently(_ change: (inout Project) -> Void) {
+        var p = project
+        change(&p)
+        guard p != project else { return }
+        project = p
         changed()
     }
 
     // MARK: Sequence files on disk
 
-    /// Entries whose file is not as the entry knows it: changed (a new bounce) or missing. Unchanged ones are absent.
-    @Published private(set) var sequenceFileStates: [UUID: SequenceFileState] = [:]
+    /// Files of the sequence not as the project knows them, by file id: changed (a new bounce) or missing.
+    /// Unchanged ones are absent. Every row that plays a file shares its state.
+    @Published private(set) var fileStates: [UUID: SequenceFileState] = [:]
+
+    /// The state of the file `version` of the row plays; nil when it is as known.
+    func fileState(_ entry: SequenceEntry, _ version: SequenceVersion = .master) -> SequenceFileState? {
+        project.fileID(row: entry.id, version).flatMap { fileStates[$0] }
+    }
 
     /// The entry's file as it is on disk now: the new bounce of a changed file, else the one the entry knows.
     func currentFile(_ entry: SequenceEntry) -> SequenceFile {
-        if case let .changed(now) = sequenceFileStates[entry.id] { return now }
+        if case let .changed(now) = fileState(entry) { return now }
         return entry.file
     }
 
-    func isMissing(_ entry: SequenceEntry) -> Bool { sequenceFileStates[entry.id] == .missing }
+    func isMissing(_ entry: SequenceEntry) -> Bool { fileState(entry) == .missing }
 
     func isChanged(_ entry: SequenceEntry) -> Bool {
-        if case .changed = sequenceFileStates[entry.id] { return true }
+        if case .changed = fileState(entry) { return true }
         return false
     }
 
-    /// The same for pre-masters, by entry id.
-    @Published private(set) var premasterFileStates: [UUID: SequenceFileState] = [:]
-
-    /// The entry's pre-master as it is on disk now, nil without one.
-    func currentPremaster(_ entry: SequenceEntry) -> SequenceFile? {
-        guard let p = entry.premaster else { return nil }
-        if case let .changed(now) = premasterFileStates[entry.id] { return now }
+    /// The entry's file of `version` as it is on disk now, nil without that version.
+    func currentFile(_ entry: SequenceEntry, _ version: SequenceVersion) -> SequenceFile? {
+        guard version != .master else { return currentFile(entry) }
+        guard let p = entry.source(version) else { return nil }
+        if case let .changed(now) = fileState(entry, version) { return now }
         return p.file
     }
 
-    func isPremasterMissing(_ entry: SequenceEntry) -> Bool { premasterFileStates[entry.id] == .missing }
+    /// The entry's pre-master as it is on disk now, nil without one.
+    func currentPremaster(_ entry: SequenceEntry) -> SequenceFile? { currentFile(entry, .premaster) }
 
-    func isPremasterChanged(_ entry: SequenceEntry) -> Bool {
-        if case .changed = premasterFileStates[entry.id] { return true }
+    func isMissing(_ entry: SequenceEntry, _ version: SequenceVersion) -> Bool { fileState(entry, version) == .missing }
+
+    func isChanged(_ entry: SequenceEntry, _ version: SequenceVersion) -> Bool {
+        if case .changed = fileState(entry, version) { return true }
         return false
     }
 
-    /// What `version` of the row plays: the master always; the pre-master when the row has one that is there and
-    /// aligned. Nil otherwise (the row then plays its master in that position).
+    func isPremasterMissing(_ entry: SequenceEntry) -> Bool { isMissing(entry, .premaster) }
+
+    func isPremasterChanged(_ entry: SequenceEntry) -> Bool { isChanged(entry, .premaster) }
+
+    /// What `version` of the row plays: the master always; the pre-master or clean version when the row has one that
+    /// is there and aligned. Nil otherwise (the row then plays another version in that position).
     func take(_ entry: SequenceEntry, _ version: SequenceVersion) -> SequenceTake? {
         switch version {
         case .master:
             return .master(entry, file: currentFile(entry))
-        case .premaster:
-            guard let p = entry.premaster, p.isAligned, let offset = p.offset, let file = currentPremaster(entry),
-                  !isPremasterMissing(entry), p.setByHand || p.alignedVersions == alignmentVersions(entry) else { return nil }
-            return .premaster(entry, master: currentFile(entry), premaster: file, offset: offset)
+        case .premaster, .clean:
+            guard let p = entry.source(version), p.isAligned, let offset = p.offset, let file = currentFile(entry, version),
+                  !isMissing(entry, version), p.setByHand || p.alignedVersions == alignmentVersions(entry, version) else { return nil }
+            return .aligned(version, entry, master: currentFile(entry), file: file, offset: offset)
         }
     }
 
-    /// Where a row's pre-master stands, for its row and the inspector.
+    /// Where a row's pre-master or clean version stands, for its row and the inspector.
     enum PremasterStatus: Equatable {
         case none
         case missing
@@ -834,247 +837,283 @@ final class TapeDocument: ObservableObject {
         case aligned(offset: Double, byHand: Bool)
     }
 
-    func premasterStatus(_ e: SequenceEntry) -> PremasterStatus {
-        guard let p = e.premaster else { return .none }
-        if isPremasterMissing(e) { return .missing }
-        if p.isCloseCall, let c = p.closeCall, let offset = p.offset, take(e, .premaster) != nil {
+    /// The status of the row's pre-master, or of `version`.
+    func premasterStatus(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> PremasterStatus {
+        guard let p = e.source(version) else { return .none }
+        if isMissing(e, version) { return .missing }
+        if p.isCloseCall, let c = p.closeCall, let offset = p.offset, take(e, version) != nil {
             return .closeCall(offset: offset, other: c.other)
         }
-        if needsCheck(e), let offset = p.offset { return .check(offset: offset) }
-        if take(e, .premaster) != nil, let offset = p.offset { return .aligned(offset: offset, byHand: p.setByHand) }
-        if aligningEntry == e.id || needsAlignment(e) { return .aligning }
+        if needsCheck(e, version), let offset = p.offset { return .check(offset: offset) }
+        if take(e, version) != nil, let offset = p.offset { return .aligned(offset: offset, byHand: p.setByHand) }
+        if (aligningPair != nil && aligningPair == alignmentVersions(e, version)) || needsAlignment(e, version) { return .aligning }
         return .notAligned
     }
 
-    /// Looks at every file of the sequence, masters and pre-masters. A moved file is taken at its new path; a changed
-    /// one is marked until it has been played; a missing one is marked until it is there again or located.
+    /// Looks at every file of the sequence, masters, pre-masters and clean versions, once each. A moved file is taken at its new
+    /// path; a changed one is marked until it has been played; a missing one is marked until it is there again or
+    /// located.
     func checkSequenceFiles() {
-        var states: [UUID: SequenceFileState] = [:], preStates: [UUID: SequenceFileState] = [:]
-        var moved: [UUID: SequenceFile] = [:], preMoved: [UUID: SequenceFile] = [:]
-        func look(_ id: UUID, _ file: SequenceFile, states: inout [UUID: SequenceFileState], moved: inout [UUID: SequenceFile]) {
-            switch SequenceFileState.check(file) {
-            case .unchanged: break
-            case let .moved(now): moved[id] = now
-            case let .changed(now):
-                // Moved and changed: the new path is kept, the change still shows.
-                if now.path != file.path {
-                    var known = file
-                    known.path = now.path
-                    moved[id] = known
-                }
-                states[id] = .changed(now)
-            case .missing: states[id] = .missing
-            }
+        let (states, moved) = project.checkSequenceFiles()
+        if !moved.isEmpty {
+            // A master under another name retitles its rows as Replace File does; like the new path, not an edit.
+            updateFactsSilently { p in for (id, f) in moved { p.moveFile(id, to: f) } }
         }
-        for e in sequence.entries {
-            look(e.id, e.file, states: &states, moved: &moved)
-            if let p = e.premaster { look(e.id, p.file, states: &preStates, moved: &preMoved) }
-        }
-        if !moved.isEmpty || !preMoved.isEmpty {
-            updateSequenceSilently { s in
-                for (id, f) in moved { s.updateEntry(id) { $0.file = f } }
-                for (id, f) in preMoved { s.updateEntry(id) { $0.premaster?.file = f } }
-            }
-        }
-        if states != sequenceFileStates || preStates != premasterFileStates {
-            sequenceFileStates = states
-            premasterFileStates = preStates
+        if states != fileStates {
+            fileStates = states
             revision += 1
         }
     }
 
-    /// Playback went through a changed track in `version`: the new bounce becomes the file the entry knows.
+    /// Playback went through a changed track in `version`: the new bounce becomes the file the project knows, for
+    /// every row that plays it.
     func acknowledgeSequenceFile(_ id: UUID, version: SequenceVersion = .master) {
-        switch version {
-        case .master:
-            guard case let .changed(now) = sequenceFileStates[id] else { return }
-            updateSequenceSilently { $0.updateEntry(id) { $0.file = now } }
-            sequenceFileStates[id] = nil
-        case .premaster:
-            guard case let .changed(now) = premasterFileStates[id] else { return }
-            updateSequenceSilently { $0.updateEntry(id) { $0.premaster?.file = now } }
-            premasterFileStates[id] = nil
-        }
+        guard let file = project.fileID(row: id, version), case let .changed(now) = fileStates[file] else { return }
+        updateFactsSilently { $0.updateFile(file) { $0 = now } }
+        fileStates[file] = nil
         revision += 1
     }
 
     // MARK: Pre-masters
 
-    /// The row's pre-master becomes `url`, found anew; an offset set by hand stays and is marked for checking.
-    /// One undo step.
-    func setPremaster(_ id: UUID, url: URL, actionName: String = "Set Pre-master") throws {
+    /// The row's pre-master (or clean version) becomes `url`, found anew; an offset set by hand stays and is marked for
+    /// checking. Every row of the track gets it; no title changes. One undo step.
+    func setPremaster(_ id: UUID, url: URL, version: SequenceVersion = .premaster, actionName: String? = nil) throws {
         let file = try SequenceFile.read(url)
-        editSequence(actionName) { s in
-            s.updateEntry(id) { e in
-                if var p = e.premaster, p.setByHand {
-                    p.file = file
-                    e.premaster = p
-                } else {
-                    e.premaster = PremasterSource(file: file)
-                }
-            }
-        }
-        premasterFileStates[id] = nil
+        apply(actionName ?? "Set \(version.title)") { p in Self.setVersion(&p, id, version, file) }
         checkSequenceFiles()
+    }
+
+    /// `version` of the row's track becomes `file`, keeping an offset set by hand (marked for checking when the files
+    /// changed).
+    static func setVersion(_ p: inout Project, _ id: UUID, _ version: SequenceVersion, _ file: SequenceFile) {
+        let keep = p.sequence?.entry(id)?.source(version)?.setByHand == true
+        if version == .clean { p.setClean(row: id, file, keepAlignment: keep) } else { p.setPremaster(row: id, file, keepAlignment: keep) }
     }
 
     /// An offset that waits for Confirm: set by hand, with files changed (on disk or replaced) since it was set or
     /// confirmed; or the better place of a close call, for the files as they are.
-    func needsCheck(_ e: SequenceEntry) -> Bool {
-        guard let p = e.premaster, p.offset != nil, let versions = alignmentVersions(e) else { return false }
+    func needsCheck(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> Bool {
+        guard let p = e.source(version), p.offset != nil, let versions = alignmentVersions(e, version) else { return false }
         if p.setByHand { return p.alignedVersions != versions }
         return p.isCloseCall && p.alignedVersions == versions
     }
 
-    /// "Check alignment" answered: the offset is right for the files as they are now. One undo step.
-    func confirmAlignment(_ ids: Set<UUID>) {
-        editSequence("Confirm Alignment") { s in
+    /// The versions of the row that wait for Confirm.
+    func versionsNeedingCheck(_ e: SequenceEntry) -> [SequenceVersion] { SequenceVersion.aligned.filter { needsCheck(e, $0) } }
+
+    /// "Check alignment" answered: the offset is right for the files as they are now. With `version` nil, every
+    /// version of the rows that waits for it. One undo step.
+    func confirmAlignment(_ ids: Set<UUID>, _ version: SequenceVersion? = nil) {
+        apply("Confirm Alignment") { p in
             for id in ids {
-                guard let e = s.entry(id), let versions = alignmentVersions(e) else { continue }
-                s.updateEntry(id) {
-                    $0.premaster?.alignedVersions = versions
-                    $0.premaster?.closeCall?.confirmed = true
+                guard let e = p.sequence?.entry(id) else { continue }
+                for v in version.map({ [$0] }) ?? versionsNeedingCheck(e) {
+                    guard let versions = alignmentVersions(e, v) else { continue }
+                    p.updateAlignment(row: id, v) {
+                        $0.alignedVersions = versions
+                        $0.closeCall?.confirmed = true
+                    }
                 }
             }
         }
     }
 
-    /// Align Pre-master: the offset set by hand (seconds). Kept until changed by hand or replaced by Find Again.
-    func setPremasterOffset(_ id: UUID, offset: Double) {
-        guard let e = sequence.entry(id), e.premaster != nil else { return }
-        let versions = alignmentVersions(e)
-        editSequence("Align Pre-master") { s in
-            s.updateEntry(id) {
-                $0.premaster?.offset = offset
-                $0.premaster?.setByHand = true
-                $0.premaster?.alignedVersions = versions
-                $0.premaster?.closeCall = nil
+    /// Align Pre-master (or Align Clean): the offset set by hand (seconds). Kept until changed by hand or replaced by
+    /// Find Again.
+    func setPremasterOffset(_ id: UUID, _ version: SequenceVersion = .premaster, offset: Double) {
+        guard let e = sequence.entry(id), e.source(version) != nil else { return }
+        let versions = alignmentVersions(e, version)
+        apply("Align \(version.title)") { p in
+            p.updateAlignment(row: id, version) {
+                $0.offset = offset
+                $0.setByHand = true
+                $0.alignedVersions = versions
+                $0.closeCall = nil
             }
         }
     }
 
     /// Find Again, accepted: the automatic match replaces the offset, also one set by hand. One undo step.
-    func applyFoundOffset(_ id: UUID, _ match: PremasterAlignment.Match) {
+    func applyFoundOffset(_ id: UUID, _ version: SequenceVersion = .premaster, _ match: PremasterAlignment.Match) {
         guard let e = sequence.entry(id) else { return }
-        let versions = alignmentVersions(e)
-        editSequence("Find Pre-master Offset") { s in
-            s.updateEntry(id) { $0.premaster?.take(match, versions: versions) }
-        }
+        let versions = alignmentVersions(e, version)
+        apply("Find \(version.title) Offset") { p in p.updateAlignment(row: id, version) { $0.take(match, versions: versions) } }
     }
 
-    /// Runs the automatic match for the row's files as they are now, without changing anything.
-    func findOffset(_ e: SequenceEntry) async throws -> PremasterAlignment.Match {
-        guard let pre = currentPremaster(e) else { throw CocoaError(.fileNoSuchFile) }
-        let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
+    /// Runs the automatic match for the row's files as they are now, without changing anything. A clean version is
+    /// matched against the master and the aligned pre-master, and the stronger match kept.
+    func findOffset(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) async throws -> PremasterAlignment.Match {
+        guard let file = currentFile(e, version) else { throw CocoaError(.fileNoSuchFile) }
+        let masterURL = currentFile(e).resolvedURL(), url = file.resolvedURL()
+        let pre = version == .clean ? cleanReference(e) : nil
         return try await Task.detached(priority: .userInitiated) {
-            try PremasterAlignment.find(master: masterURL, premaster: preURL)
+            if version == .clean {
+                let m = try PremasterAlignment.envelope(masterURL), c = try PremasterAlignment.envelope(url)
+                let p = try pre.map { (envelope: try PremasterAlignment.envelope($0.url), offset: $0.offset) }
+                return try PremasterAlignment.matchClean(m, c, premaster: p).match
+            }
+            return try PremasterAlignment.find(master: masterURL, premaster: url)
         }.value
     }
 
-    /// A file chosen for a row in Add Pre-masters…, with what the sheet found for it.
+    /// The row's pre-master as a clean version can be matched against: there and aligned, with its offset.
+    func cleanReference(_ e: SequenceEntry) -> (url: URL, offset: Double)? {
+        guard let t = take(e, .premaster), let offset = e.premaster?.offset else { return nil }
+        return (t.file.resolvedURL(), offset)
+    }
+
+    /// A file chosen for a row in Add Versions…, with what the sheet found for it.
     struct PremasterPair {
         var id: UUID
+        var version: SequenceVersion = .premaster
         var file: SequenceFile
         var match: PremasterAlignment.Match?
         var difference: PremasterAlignment.Difference?
     }
 
-    /// Add Pre-masters, confirmed: each row gets its file with the match found for it. A row whose offset was set by
-    /// hand keeps it with the new file, marked for checking. One undo step.
+    /// Add Versions, confirmed: each row gets its files with the match found for each. A row whose offset was set by
+    /// hand keeps it with the new file, marked for checking. No title changes. One undo step.
     func addPremasters(_ pairs: [PremasterPair]) {
         guard !pairs.isEmpty else { return }
-        editSequence(pairs.count == 1 ? "Add Pre-master" : "Add Pre-masters") { s in
+        let kinds = Set(pairs.map(\.version))
+        let name = kinds.count > 1 ? "Add Versions" : pairs.count == 1 ? "Add \(pairs[0].version.title)"
+            : kinds.first == .clean ? "Add Cleans" : "Add Pre-masters"
+        apply(name) { p in
             for pair in pairs {
-                guard let e = s.entry(pair.id) else { continue }
+                guard let e = p.sequence?.entry(pair.id) else { continue }
                 let versions = [currentFile(e).contentID, pair.file.contentID]
-                s.updateEntry(pair.id) { e in
-                    if var p = e.premaster, p.setByHand, p.offset != nil {
-                        p.file = pair.file
-                        e.premaster = p
-                    } else {
-                        var p = PremasterSource(file: pair.file)
-                        if let m = pair.match {
-                            p.take(m, versions: versions)
-                            if m.isClear || m.isCloseCall {
-                                p.difference = pair.difference?.stored(versions: versions, offset: m.offset, previous: nil)
-                            }
-                        }
-                        e.premaster = p
-                    }
+                if let old = e.source(pair.version), old.setByHand, old.offset != nil {
+                    Self.setVersion(&p, pair.id, pair.version, pair.file)
+                    continue
+                }
+                if pair.version == .clean {
+                    p.setClean(row: pair.id, pair.file, keepAlignment: false)
+                } else {
+                    p.setPremaster(row: pair.id, pair.file, keepAlignment: false)
+                }
+                guard let m = pair.match else { continue }
+                let previous = p.alignment(for: versions)?.difference
+                p.updateAlignment(row: pair.id, pair.version) { s in
+                    s.take(m, versions: versions)
+                    s.difference = m.isClear || m.isCloseCall
+                        ? pair.difference?.stored(versions: versions, offset: m.offset, previous: previous) : nil
                 }
             }
         }
-        for pair in pairs { premasterFileStates[pair.id] = nil }
         checkSequenceFiles()
     }
 
-    func removePremasters(_ ids: Set<UUID>) {
-        editSequence(ids.count == 1 ? "Remove Pre-master" : "Remove Pre-masters") { s in
-            for id in ids { s.updateEntry(id) { $0.premaster = nil } }
+    func removePremasters(_ ids: Set<UUID>, _ version: SequenceVersion = .premaster) {
+        apply(ids.count == 1 ? "Remove \(version.title)" : version == .clean ? "Remove Cleans" : "Remove Pre-masters") { p in
+            for id in ids { if version == .clean { p.removeClean(row: id) } else { p.removePremaster(row: id) } }
         }
     }
 
-    /// The row whose pre-master is being aligned now.
-    @Published private(set) var aligningEntry: UUID?
+    /// The pair (master's and pre-master's or clean version's `contentID`) being aligned now.
+    @Published private(set) var aligningPair: [UUID]?
     private var alignFailures: Set<[UUID]> = []
+    /// What a clean version was last matched against, by pair, for the row's tooltip and the report. Not kept.
+    private(set) var cleanMatches: [[UUID]: PremasterAlignment.CleanMatch] = [:]
 
-    /// The versions an automatic match of the row would be for, nil when either file is not there.
-    func alignmentVersions(_ e: SequenceEntry) -> [UUID]? {
-        guard let p = currentPremaster(e), !isMissing(e), !isPremasterMissing(e) else { return nil }
+    /// The versions an automatic match of the row's pre-master (or `version`) would be for, nil when either file is
+    /// not there.
+    func alignmentVersions(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> [UUID]? {
+        guard version != .master, let p = currentFile(e, version), !isMissing(e), !isMissing(e, version) else { return nil }
         return [currentFile(e).contentID, p.contentID]
     }
 
-    /// Whether the row waits for an automatic match: it has a pre-master, not set by hand, not matched for these files.
-    func needsAlignment(_ e: SequenceEntry) -> Bool {
-        guard let p = e.premaster, !p.setByHand, let versions = alignmentVersions(e) else { return false }
+    /// Whether the row waits for an automatic match of `version`: it has one, not set by hand, and its pair of files
+    /// has no alignment yet.
+    func needsAlignment(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> Bool {
+        guard let p = e.source(version), !p.setByHand, let versions = alignmentVersions(e, version) else { return false }
         return p.alignedVersions != versions && !alignFailures.contains(versions)
     }
 
-    /// Finds the offset of every row that needs it, one at a time in the background, then checks every aligned pair
-    /// for where it differs. A file changed or replaced since is matched and checked again; an offset set by hand is
-    /// kept, and checked again when it changes.
+    /// Whether any version of the row waits for an automatic match.
+    func needsAnyAlignment(_ e: SequenceEntry) -> Bool { SequenceVersion.aligned.contains { needsAlignment(e, $0) } }
+
+    /// Finds the offset of every pair of files that needs it, one at a time in the background, then checks every
+    /// aligned pair for where it differs. A pair aligned already (for another row) is taken, not matched again. A
+    /// file changed or replaced since is matched and checked again; an offset set by hand is kept, and checked
+    /// again when it changes.
+    ///
+    /// Pre-masters go first, so a clean version can be matched against its row's aligned pre-master as well as
+    /// against the master; the stronger match is kept, its offset against the master. Its difference check is against
+    /// the master.
     func alignPremasters() {
-        guard aligningEntry == nil, checkingEntry == nil else { return }
-        if let e = sequence.entries.first(where: needsAlignment), let versions = alignmentVersions(e), let pre = currentPremaster(e) {
-            let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
-            aligningEntry = e.id
+        takeKnownAlignments()
+        guard aligningPair == nil, checkingPair == nil else { return }
+        let rows = SequenceVersion.aligned.flatMap { v in sequence.entries.map { ($0, v) } }
+        if let (e, v) = rows.first(where: { needsAlignment($0.0, $0.1) }), let versions = alignmentVersions(e, v),
+           let file = currentFile(e, v) {
+            let masterURL = currentFile(e).resolvedURL(), url = file.resolvedURL()
+            let pre = v == .clean ? cleanReference(e) : nil
+            aligningPair = versions
             revision += 1
             Task.detached(priority: .utility) { [weak self] in
-                let result = Result { () -> (PremasterAlignment.Match, PremasterAlignment.Difference?) in
-                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(preURL)
-                    let match = try PremasterAlignment.match(m, p)
+                let result = Result { () -> (PremasterAlignment.Match, PremasterAlignment.Difference?, PremasterAlignment.CleanMatch?) in
+                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(url)
+                    var clean: PremasterAlignment.CleanMatch?
+                    let match: PremasterAlignment.Match
+                    if v == .clean {
+                        let reference = try pre.map { (envelope: try PremasterAlignment.envelope($0.url), offset: $0.offset) }
+                        clean = try PremasterAlignment.matchClean(m, p, premaster: reference)
+                        match = clean!.match
+                    } else {
+                        match = try PremasterAlignment.match(m, p)
+                    }
                     let plays = match.isClear || match.isCloseCall
-                    return (match, plays ? PremasterAlignment.difference(m, p, offset: match.offset) : nil)
+                    return (match, plays ? PremasterAlignment.difference(m, p, offset: match.offset) : nil, clean)
                 }
-                await self?.finishAlignment(e.id, versions: versions, result)
+                await self?.finishAlignment(versions, v, result)
             }
-        } else if let e = sequence.entries.first(where: needsDifferenceCheck), let versions = alignmentVersions(e),
-                  let offset = e.premaster?.offset, let pre = currentPremaster(e) {
-            let masterURL = currentFile(e).resolvedURL(), preURL = pre.resolvedURL()
-            checkingEntry = e.id
+        } else if let (e, v) = rows.first(where: { needsDifferenceCheck($0.0, $0.1) }), let versions = alignmentVersions(e, v),
+                  let offset = e.source(v)?.offset, let file = currentFile(e, v) {
+            let masterURL = currentFile(e).resolvedURL(), url = file.resolvedURL()
+            checkingPair = versions
             revision += 1
             Task.detached(priority: .utility) { [weak self] in
                 let result = Result { () -> PremasterAlignment.Difference in
-                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(preURL)
+                    let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(url)
                     return PremasterAlignment.difference(m, p, offset: offset)
                 }
-                await self?.finishCheck(e.id, versions: versions, offset: offset, result)
+                await self?.finishCheck(versions, v, offset: offset, result)
             }
         }
     }
 
-    private func finishAlignment(_ id: UUID, versions: [UUID],
-                                 _ result: Result<(PremasterAlignment.Match, PremasterAlignment.Difference?), Error>) {
-        aligningEntry = nil
+    /// Rows whose files are a pair with an alignment kept (found or confirmed for another row) take it.
+    private func takeKnownAlignments() {
+        let known = sequence.entries.flatMap { e in
+            SequenceVersion.aligned.compactMap { v -> (UUID, SequenceVersion, [UUID])? in
+                guard let p = e.source(v), let versions = alignmentVersions(e, v), p.alignedVersions != versions,
+                      project.alignment(for: versions) != nil else { return nil }
+                return (e.id, v, versions)
+            }
+        }
+        guard !known.isEmpty else { return }
+        updateFactsSilently { p in for (id, v, versions) in known { p.adoptAlignment(row: id, v, pair: versions) } }
+    }
+
+    /// The match for `versions` is kept for the pair, so every row that plays it has it.
+    private func finishAlignment(_ versions: [UUID], _ version: SequenceVersion,
+                                 _ result: Result<(PremasterAlignment.Match, PremasterAlignment.Difference?, PremasterAlignment.CleanMatch?), Error>) {
+        aligningPair = nil
         switch result {
-        case let .success((match, difference)):
-            if let e = sequence.entry(id), alignmentVersions(e) == versions, e.premaster?.setByHand == false {
-                updateSequenceSilently { s in
-                    s.updateEntry(id) {
-                        let previous = $0.premaster?.difference
-                        $0.premaster?.take(match, versions: versions)
+        case let .success((match, difference, clean)):
+            if let clean {
+                cleanMatches[versions] = clean
+                NSLog("Tape: clean matched against the %@: master %.3f, pre-master %@", clean.against.word, clean.masterScore,
+                      clean.premasterScore.map { String(format: "%.3f", $0) } ?? "none")
+            }
+            if let e = sequence.entries.first(where: { alignmentVersions($0, version) == versions && $0.source(version)?.setByHand == false }) {
+                updateFactsSilently { p in
+                    p.updateAlignment(row: e.id, version) {
+                        let previous = $0.difference
+                        $0.take(match, versions: versions)
                         if let difference {
-                            $0.premaster?.difference = difference.stored(versions: versions, offset: match.offset, previous: previous)
+                            $0.difference = difference.stored(versions: versions, offset: match.offset, previous: previous)
                         }
                     }
                 }
@@ -1089,15 +1128,17 @@ final class TapeDocument: ObservableObject {
 
     // MARK: Where master and pre-master differ
 
-    /// The row whose pair is being checked for differences now.
-    @Published private(set) var checkingEntry: UUID?
+    /// The pair being checked for differences now.
+    @Published private(set) var checkingPair: [UUID]?
     private var checkFailures: Set<String> = []
 
     private func checkKey(_ versions: [UUID], _ offset: Double) -> String { "\(versions) \(offset)" }
 
-    /// Whether the row's pre-master plays and its difference check is not for these files at this offset yet.
-    func needsDifferenceCheck(_ e: SequenceEntry) -> Bool {
-        guard let p = e.premaster, let offset = p.offset, take(e, .premaster) != nil, let versions = alignmentVersions(e) else { return false }
+    /// Whether the row's pre-master (or `version`) plays and its difference check is not for these files at this
+    /// offset yet.
+    func needsDifferenceCheck(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> Bool {
+        guard let p = e.source(version), let offset = p.offset, take(e, version) != nil,
+              let versions = alignmentVersions(e, version) else { return false }
         if let d = p.difference, d.holds(versions: versions, offset: offset) { return false }
         return !checkFailures.contains(checkKey(versions, offset))
     }
@@ -1110,22 +1151,23 @@ final class TapeDocument: ObservableObject {
         case differs(PremasterDifference)
     }
 
-    /// The difference check of a row whose pre-master plays; nil for any other row.
-    func premasterDifference(_ e: SequenceEntry) -> DifferenceState? {
-        guard let p = e.premaster, let offset = p.offset, take(e, .premaster) != nil, let versions = alignmentVersions(e) else { return nil }
+    /// The difference check of a row whose pre-master (or `version`) plays; nil for any other row.
+    func premasterDifference(_ e: SequenceEntry, _ version: SequenceVersion = .premaster) -> DifferenceState? {
+        guard let p = e.source(version), let offset = p.offset, take(e, version) != nil,
+              let versions = alignmentVersions(e, version) else { return nil }
         if let d = p.difference, d.holds(versions: versions, offset: offset) { return d.differs ? .differs(d) : .clean }
         return checkFailures.contains(checkKey(versions, offset)) ? .failed : .checking
     }
 
-    private func finishCheck(_ id: UUID, versions: [UUID], offset: Double, _ result: Result<PremasterAlignment.Difference, Error>) {
-        checkingEntry = nil
+    private func finishCheck(_ versions: [UUID], _ version: SequenceVersion, offset: Double,
+                             _ result: Result<PremasterAlignment.Difference, Error>) {
+        checkingPair = nil
         switch result {
         case let .success(difference):
-            if let e = sequence.entry(id), alignmentVersions(e) == versions, e.premaster?.offset == offset {
-                updateSequenceSilently { s in
-                    s.updateEntry(id) {
-                        let previous = $0.premaster?.difference
-                        $0.premaster?.difference = difference.stored(versions: versions, offset: offset, previous: previous)
+            if let e = sequence.entries.first(where: { alignmentVersions($0, version) == versions && $0.source(version)?.offset == offset }) {
+                updateFactsSilently { p in
+                    p.updateAlignment(row: e.id, version) {
+                        $0.difference = difference.stored(versions: versions, offset: offset, previous: $0.difference)
                     }
                 }
             }
@@ -1138,9 +1180,9 @@ final class TapeDocument: ObservableObject {
     }
 
     /// "Differs from the master" answered for one row: heard and meant. Holds until either file changes. One undo step.
-    func confirmDifference(_ id: UUID) {
-        guard let e = sequence.entry(id), case .differs(let d)? = premasterDifference(e), !d.confirmed else { return }
-        editSequence("Confirm Difference") { s in s.updateEntry(id) { $0.premaster?.difference?.confirmed = true } }
+    func confirmDifference(_ id: UUID, _ version: SequenceVersion = .premaster) {
+        guard let e = sequence.entry(id), case .differs(let d)? = premasterDifference(e, version), !d.confirmed else { return }
+        apply("Confirm Difference") { p in p.updateAlignment(row: id, version) { $0.difference?.confirmed = true } }
     }
 
     // MARK: Sequence measurements
@@ -1167,12 +1209,13 @@ final class TapeDocument: ObservableObject {
         take(entry, version).map { sequenceMeasuring == SequenceMeasurementKey(take: $0) } ?? false
     }
 
-    /// Every take the list can show: each master, and each aligned pre-master that holds some of its range.
+    /// Every take the list can show: each master, and each aligned pre-master and clean version that holds some of its
+    /// range.
     func measurableTakes() -> [SequenceTake] {
         sequence.entries.flatMap { e -> [SequenceTake] in
             var out: [SequenceTake] = []
             if !isMissing(e) { out.append(.master(e, file: currentFile(e))) }
-            if let t = take(e, .premaster), !t.range.isEmpty { out.append(t) }
+            for v in SequenceVersion.aligned { if let t = take(e, v), !t.range.isEmpty { out.append(t) } }
             return out
         }
     }
@@ -1255,7 +1298,7 @@ final class TapeDocument: ObservableObject {
         }
         let package = package
         var files = sequence.entries.filter { !isMissing($0) }.map { currentFile($0) }
-        files += sequence.entries.filter { !isPremasterMissing($0) }.compactMap { currentPremaster($0) }
+        for v in SequenceVersion.aligned { files += sequence.entries.filter { !isMissing($0, v) }.compactMap { currentFile($0, v) } }
         for file in files {
             let id = file.versionID
             guard sequenceSources[id] == nil, !sequenceLoading.contains(id), sequenceFailures[id] == nil else { continue }

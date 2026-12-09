@@ -7,6 +7,33 @@ extension TapeSequence {
         change(&e)
         items[i] = .track(e)
     }
+
+    /// Use File Name as Title: the rows of `ids` whose title is not their master's file name.
+    public func rowsToRetitle(_ ids: Set<UUID>) -> [UUID] {
+        entries.filter { ids.contains($0.id) && $0.title != SequenceEntry.title(for: $0.file) }.map(\.id)
+    }
+
+    /// Each row of `ids` gets its master's file name as title, so it follows the file again.
+    public mutating func useFileNameAsTitle(_ ids: Set<UUID>) {
+        for id in rowsToRetitle(ids) { updateEntry(id) { $0.title = SequenceEntry.title(for: $0.file) } }
+    }
+
+    /// Paste Titles: one title per line, ends trimmed, empty lines skipped.
+    public static func pastedTitles(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// What pasting `titles` onto the rows of `ids` does: the rows in list order that get one, and how many lines are
+    /// left over. Rows past the last line keep their titles.
+    public func pasteTitles(_ titles: [String], onto ids: Set<UUID>) -> (rows: [UUID], dropped: Int) {
+        let rows = entries.map(\.id).filter { ids.contains($0) }
+        return (Array(rows.prefix(titles.count)), max(titles.count - rows.count, 0))
+    }
+
+    /// Sets the titles, one per row in list order. A pasted title counts as entered, as a typed one does.
+    public mutating func setPastedTitles(_ titles: [String], onto ids: Set<UUID>) {
+        for (id, title) in zip(pasteTitles(titles, onto: ids).rows, titles) { updateEntry(id) { $0.title = title } }
+    }
 }
 
 extension SequenceEntry {
@@ -78,9 +105,10 @@ extension SequenceOperations {
         return id
     }
 
-    /// Points the entry at another file and keeps its title, trims, fades, gap and note. Trims and fades keep their
-    /// time when the new file has another rate.
-    public static func replaceFile(_ sequence: inout TapeSequence, id: UUID, with file: SequenceFile) {
+    /// Points the entry at another file and keeps its trims, fades, gap and note, and a title entered by hand; a title
+    /// from the file becomes the new file's. Trims and fades keep their time when the new file has another rate. Only for a sequence outside a project: a project's rows change
+    /// files through `Project.replaceMaster`.
+    static func replaceFile(_ sequence: inout TapeSequence, id: UUID, with file: SequenceFile) {
         sequence.updateEntry(id) { e in
             let ratio = file.sampleRate / max(e.file.sampleRate, 1)
             func scaled(_ f: Int64) -> Int64 { ratio == 1 ? f : Int64((Double(f) * ratio).rounded()) }
@@ -88,6 +116,7 @@ extension SequenceOperations {
             e.trimEnd = e.trimEnd.map(scaled)
             e.fadeIn.length = scaled(e.fadeIn.length)
             e.fadeOut.length = scaled(e.fadeOut.length)
+            e.title = e.title(replacing: e.file, with: file)
             e.file = file
         }
     }

@@ -29,6 +29,12 @@ public struct SequenceTake: Equatable, Sendable {
 
     /// The pre-master as the row plays it: the master's played part placed through `offset` (seconds).
     public static func premaster(_ entry: SequenceEntry, master: SequenceFile, premaster: SequenceFile, offset: Double) -> SequenceTake {
+        aligned(.premaster, entry, master: master, file: premaster, offset: offset)
+    }
+
+    /// The pre-master or clean version `file` as the row plays it, as `premaster` places a pre-master.
+    public static func aligned(_ version: SequenceVersion, _ entry: SequenceEntry, master: SequenceFile, file premaster: SequenceFile,
+                               offset: Double) -> SequenceTake {
         let played = entry.playedRange(frameCount: master.frameCount)
         let ratio = premaster.sampleRate / max(master.sampleRate, 1)
         func scaled(_ f: Int64) -> Int64 { ratio == 1 ? f : Int64((Double(f) * ratio).rounded()) }
@@ -39,7 +45,7 @@ public struct SequenceTake: Equatable, Sendable {
         var fadeIn = entry.fadeIn, fadeOut = entry.fadeOut
         fadeIn.length = scaled(fadeIn.length)
         fadeOut.length = scaled(fadeOut.length)
-        return SequenceTake(entry: entry, version: .premaster, file: premaster, span: span, range: range, fadeIn: fadeIn, fadeOut: fadeOut)
+        return SequenceTake(entry: entry, version: version, file: premaster, span: span, range: range, fadeIn: fadeIn, fadeOut: fadeOut)
     }
 
     /// Frames of the range before the file begins, and after it ends.
@@ -54,17 +60,17 @@ public struct SequenceTake: Equatable, Sendable {
 
     /// Coverage warnings: where the range reaches past this file, with the amount, and the fades that are lost there.
     public var coverageWarnings: [String] {
-        guard version == .premaster else { return [] }
+        guard version != .master else { return [] }
         let rate = max(file.sampleRate, 1)
         let (fi, fo) = fadeLengths
         var out: [String] = []
         if missingAtStart > 0 {
-            var text = String(format: "Pre-master starts %.2f s after the trim start", Double(missingAtStart) / rate)
+            var text = String(format: "%@ starts %.2f s after the trim start", version.title, Double(missingAtStart) / rate)
             if fi > 0 { text += missingAtStart >= fi ? ", fade in not applied" : ", fade in only partly applied" }
             out.append(text)
         }
         if missingAtEnd > 0 {
-            var text = String(format: "Pre-master ends %.2f s before the trim end", Double(missingAtEnd) / rate)
+            var text = String(format: "%@ ends %.2f s before the trim end", version.title, Double(missingAtEnd) / rate)
             if fo > 0 { text += missingAtEnd >= fo ? ", fade out not applied" : ", fade out only partly applied" }
             out.append(text)
         }
@@ -365,6 +371,33 @@ public enum PremasterAlignment {
 
     /// The fit (`Match.correlation`) a close call needs at its better place.
     public static let closeFit = 0.6
+
+    /// A clean version matched against the master and, when the row has an aligned pre-master, against that too.
+    public struct CleanMatch: Equatable, Sendable {
+        /// The stronger of the two, with its offset (and a close call's other place) against the master.
+        public var match: Match
+        /// What it was matched against: `.master` or `.premaster`.
+        public var against: SequenceVersion
+        /// The confidence against the master, and against the pre-master when there was one.
+        public var masterScore: Double
+        public var premasterScore: Double?
+    }
+
+    /// Matches `clean` against `master` and against `premaster` (its envelope and its offset against the master),
+    /// and keeps the stronger match, stored against the master: a place in the pre-master `q` seconds after its start
+    /// is `offset + q` against the master. A tie goes to the master.
+    public static func matchClean(_ master: Envelope, _ clean: Envelope, premaster: (envelope: Envelope, offset: Double)?,
+                                  isCancelled: () -> Bool = { false }) throws -> CleanMatch {
+        let m = try match(master, clean, isCancelled: isCancelled)
+        guard let premaster else { return CleanMatch(match: m, against: .master, masterScore: m.confidence, premasterScore: nil) }
+        var p = try match(premaster.envelope, clean, isCancelled: isCancelled)
+        guard p.confidence > m.confidence else {
+            return CleanMatch(match: m, against: .master, masterScore: m.confidence, premasterScore: p.confidence)
+        }
+        p.offset += premaster.offset
+        p.alternative = p.alternative.map { $0 + premaster.offset }
+        return CleanMatch(match: p, against: .premaster, masterScore: m.confidence, premasterScore: p.confidence)
+    }
 
     /// The coarse match alone: offset (to 10 ms) and confidence. Cheap once the envelopes are read; for trying many
     /// files against many masters.

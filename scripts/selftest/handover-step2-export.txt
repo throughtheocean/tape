@@ -1,0 +1,50 @@
+# Handover step 2: export with clean versions.
+# Media: python3 scripts/selftest/make-handover-album.py (see handover-step1-clean.txt). Exports go to
+# /tmp/tape-handover/Export.
+# Done when the eight cleans come out as long as their pre-masters to the millisecond, the four tracks without one are
+# listed and do not block, a clean with an unconfirmed difference blocks, a side with a clean missing gets no clean
+# side file, and tracklist and reference name both files.
+shell rm -rf /tmp/tape-handover/Export
+shell mkdir -p /tmp/tape-handover/Export
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+
+# Two sides: A is 01 to 05, every one with a clean; B is 06 to 12, four without (06, 08, 10, 12).
+sequence click 5
+key b
+sequence sides
+
+# With clean versions (on by default): 12 pre-masters, 8 cleans, side A twice, side B's clean skipped. B's pre-master
+# side is not written either: 06's pre-master is 44.1 kHz (as before).
+sequence premaster /tmp/tape-handover/Export snapshot
+
+# The box off: pre-masters only, as before step 2.
+sequence premaster /tmp/tape-handover/Export noclean
+
+# A pattern of your own without {version}: the clean gets "-clean".
+sequence premaster /tmp/tape-handover/Export tracks trackpattern={nr}_{title}
+
+# Another revision's clean on 04: the automatic match turns it down (not aligned), which blocks. Set by hand where
+# its music lies (its 1.0 s head plus 04's cut of 0.31860 s), the difference check finds the other bars in the
+# middle: unconfirmed, it blocks with the row named, and the sheet says how much shorter it is than the range.
+# Confirmed, it goes out, and the reference says so.
+sequence setclean 4 "/tmp/tape-handover/versions/04 Saltwater Rev 08 Clean.wav"
+sequence aligned /tmp/tape-handover/truth.json
+sequence premaster /tmp/tape-handover/Export
+sequence align 4 open clean
+sequence align 4 set 1318.604 clean
+sequence align 4 ok clean
+sequence aligned /tmp/tape-handover/truth.json
+sequence premaster /tmp/tape-handover/Export
+sequence confirmdiff 4 clean
+sequence premaster /tmp/tape-handover/Export tracks
+
+# The note written to the sequence with the export, kept with the document.
+sequence reopen
+quit

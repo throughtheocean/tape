@@ -103,10 +103,16 @@ private struct CommitField: View {
         }
         .font(.system(size: 12))
         .onAppear { text = value }
-        .onChange(of: value) { _, v in if !focused { text = v } }
+        .onChange(of: value) { _, v in text = v }
     }
 
-    private func save() { if text != value { commit(text) } }
+    /// The commit may store something else than was typed (a cleared title becomes the file's); the field then
+    /// shows what was stored.
+    private func save() {
+        guard text != value else { return }
+        commit(text)
+        text = value
+    }
 }
 
 private struct TrackSection: View {
@@ -117,11 +123,31 @@ private struct TrackSection: View {
     private var file: SequenceFile { document.currentFile(entry) }
     private var rate: Double { max(file.sampleRate, 1) }
 
+    /// Whether the title follows the master's file name on Replace File, or stays as entered.
+    private var titleState: some View {
+        HStack(spacing: 6) {
+            if entry.title == SequenceEntry.title(for: entry.file) {
+                Text("Follows the file name").lineLimit(1)
+            } else {
+                Text("Entered by hand").lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+                Button("Use File Name") { editor.useFileNameAsTitle([entry.id]) }
+                    .controlSize(.mini)
+                    .fixedSize()
+                    .help("Title: \(SequenceEntry.title(for: entry.file))")
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(Color.tapeSecondary)
+        .padding(.leading, 54)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SequenceInspectorStyle.header("Track " + (editor.sequence.numbers(bySide: true)[entry.id] ?? ""))
             CommitField(label: "Title", value: entry.title) { editor.renameSequenceEntry(entry.id, to: $0) }
                 .id("title" + entry.id.uuidString)
+            titleState
             CommitField(label: "Note", value: entry.note) { editor.setSequenceNote(entry.id, to: $0) }
                 .id("note" + entry.id.uuidString)
             SequenceInspectorStyle.number("Gap after (s)", value: Binding(get: { entry.gap }, set: { editor.setSequenceGap([entry.id], seconds: $0) }),
@@ -157,9 +183,9 @@ private struct TrackSection: View {
             }
             .controlSize(.small)
         }
-        premasterSection
+        ForEach(SequenceVersion.aligned, id: \.self) { versionSection($0) }
         VStack(alignment: .leading, spacing: 6) {
-            SequenceInspectorStyle.header("Measured, \(version == .premaster ? "pre-master" : "master") (trimmed and faded)")
+            SequenceInspectorStyle.header("Measured, \(version.word) (trimmed and faded)")
             if let m = document.sequenceMeasurement(for: entry, version) {
                 SequenceInspectorStyle.row("Length", PremasterPlan.time(m.frames, rate: m.sampleRate))
                 SequenceInspectorStyle.row("Loudness", String(format: "%.1f LUFS", m.integratedLUFS))
@@ -179,11 +205,15 @@ private struct TrackSection: View {
 
     private var version: SequenceVersion { editor.shownVersion(entry) }
 
-    @ViewBuilder private var premasterSection: some View {
+    @ViewBuilder private func versionSection(_ v: SequenceVersion) -> some View {
+        let setAction = v == .clean ? #selector(MainWindowController.setSequenceClean(_:))
+            : #selector(MainWindowController.setSequencePremaster(_:))
+        let alignAction = v == .clean ? #selector(MainWindowController.alignSequenceClean(_:))
+            : #selector(MainWindowController.alignSequencePremaster(_:))
         VStack(alignment: .leading, spacing: 6) {
-            SequenceInspectorStyle.header("Pre-master")
-            if let p = entry.premaster {
-                premasterStatus(p)
+            SequenceInspectorStyle.header(v.title)
+            if let p = entry.source(v) {
+                versionStatus(v, alignAction)
                 SequenceInspectorStyle.row("Name", p.file.fileName)
                 SequenceInspectorStyle.row("Format", SequenceChecks.fullFormatText(p.file))
                 SequenceInspectorStyle.row("File length", SequenceView.clock(p.file.frameCount, rate: max(p.file.sampleRate, 1)))
@@ -192,7 +222,12 @@ private struct TrackSection: View {
                                                String(format: "%.2f (clear from %.2f)", c, PremasterAlignment.clearConfidence),
                                                color: c >= PremasterAlignment.clearConfidence ? .tapePrimary : .orange)
                 }
-                if let take = document.take(entry, .premaster) {
+                if v == .clean, let pair = p.alignedVersions, let m = document.cleanMatches[pair] {
+                    SequenceInspectorStyle.row("Matched against", m.against.word
+                        + String(format: " (master %.2f", m.masterScore)
+                        + (m.premasterScore.map { String(format: ", pre-master %.2f)", $0) } ?? ")"))
+                }
+                if let take = document.take(entry, v) {
                     ForEach(take.coverageWarnings, id: \.self) { w in
                         Label(w, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
                     }
@@ -203,34 +238,30 @@ private struct TrackSection: View {
                     .lineLimit(3)
                     .textSelection(.enabled)
                 HStack {
-                    Button(document.isPremasterMissing(entry) ? "Locate…" : "Replace…") {
-                        NSApp.sendAction(#selector(MainWindowController.setSequencePremaster(_:)), to: nil, from: nil)
+                    Button(document.isMissing(entry, v) ? "Locate…" : "Replace…") {
+                        NSApp.sendAction(setAction, to: nil, from: nil)
                     }
-                    Button("Align…") {
-                        NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
-                    }
-                    .disabled(document.isPremasterMissing(entry))
-                    Button("Remove") { editor.removeSelectedPremasters() }
+                    Button("Align…") { NSApp.sendAction(alignAction, to: nil, from: nil) }
+                        .disabled(document.isMissing(entry, v))
+                    Button("Remove") { editor.removeSelectedPremasters(v) }
                 }
                 .controlSize(.small)
             } else {
                 Text("None. Drop a file onto the row, or choose one; Tape finds where it lines up with the master.")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.tapeSecondary)
-                Button("Set Pre-master…") {
-                    NSApp.sendAction(#selector(MainWindowController.setSequencePremaster(_:)), to: nil, from: nil)
-                }
-                .controlSize(.small)
+                Button("Set \(v.title)…") { NSApp.sendAction(setAction, to: nil, from: nil) }
+                    .controlSize(.small)
             }
         }
     }
 
-    @ViewBuilder private func premasterStatus(_ p: PremasterSource) -> some View {
-        switch document.premasterStatus(entry) {
+    @ViewBuilder private func versionStatus(_ v: SequenceVersion, _ alignAction: Selector) -> some View {
+        switch document.premasterStatus(entry, v) {
         case .none:
             EmptyView()
         case .missing:
-            Label("Pre-master missing. Locate it, or replace it.", systemImage: "xmark.octagon.fill")
+            Label("\(v.title) missing. Locate it, or replace it.", systemImage: "xmark.octagon.fill")
                 .font(.system(size: 11)).foregroundStyle(.red)
         case .aligning:
             Text("Finding where it lines up with the master…").font(.system(size: 11)).foregroundStyle(Color.tapeSecondary)
@@ -243,10 +274,8 @@ private struct TrackSection: View {
                     .font(.system(size: 11)).foregroundStyle(.orange)
                 SequenceInspectorStyle.row("Offset", String(format: "%+.4f s (by hand)", offset))
                 HStack {
-                    Button("Confirm") { document.confirmAlignment([entry.id]) }
-                    Button("Align…") {
-                        NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
-                    }
+                    Button("Confirm") { document.confirmAlignment([entry.id], v) }
+                    Button("Align…") { NSApp.sendAction(alignAction, to: nil, from: nil) }
                 }
                 .controlSize(.small)
             }
@@ -258,22 +287,20 @@ private struct TrackSection: View {
                 SequenceInspectorStyle.row("Offset", String(format: "%+.4f s (plays)", offset))
                 SequenceInspectorStyle.row("Or", String(format: "%+.4f s", other))
                 HStack {
-                    Button("Confirm") { document.confirmAlignment([entry.id]) }
-                    Button("Align…") {
-                        NSApp.sendAction(#selector(MainWindowController.alignSequencePremaster(_:)), to: nil, from: nil)
-                    }
+                    Button("Confirm") { document.confirmAlignment([entry.id], v) }
+                    Button("Align…") { NSApp.sendAction(alignAction, to: nil, from: nil) }
                 }
                 .controlSize(.small)
             }
         case let .aligned(offset, byHand):
             SequenceInspectorStyle.row("Offset", String(format: "%+.4f s", offset) + (byHand ? " (by hand)" : " (found)"))
-                .help("Where the master's first sample lies in the pre-master. Nothing is shifted, stretched or resampled.")
-            differenceStatus
+                .help("Where the master's first sample lies in the \(v.word). Nothing is shifted, stretched or resampled.")
+            differenceStatus(v)
         }
     }
 
-    @ViewBuilder private var differenceStatus: some View {
-        switch document.premasterDifference(entry) {
+    @ViewBuilder private func differenceStatus(_ v: SequenceVersion) -> some View {
+        switch document.premasterDifference(entry, v) {
         case let .differs(d)?:
             VStack(alignment: .leading, spacing: 4) {
                 if d.confirmed {
@@ -283,8 +310,8 @@ private struct TrackSection: View {
                         .font(.system(size: 11)).foregroundStyle(.orange)
                 }
                 HStack {
-                    Button("Go To") { editor.goToDifference(entry.id) }
-                    if !d.confirmed { Button("Confirm") { document.confirmDifference(entry.id) } }
+                    Button("Go To") { editor.goToDifference(entry.id, v) }
+                    if !d.confirmed { Button("Confirm") { document.confirmDifference(entry.id, v) } }
                 }
                 .controlSize(.small)
             }

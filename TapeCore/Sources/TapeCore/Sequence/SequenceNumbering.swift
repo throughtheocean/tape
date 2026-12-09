@@ -69,18 +69,37 @@ extension TapeSequence {
     }
 }
 
-/// File names of pre-master files: a pattern with `{nr}`, `{artist}`, `{album}`, `{title}` and `{side}`.
+/// File names of pre-master files: a pattern with `{nr}`, `{artist}`, `{album}`, `{title}`, `{side}` and `{version}`
+/// (`premaster` or `clean`).
 public enum PremasterNaming {
-    public static let trackPattern = "{nr}-{artist}-{title}-premaster"
-    public static let sidePattern = "{artist}-{album}-side-{side}-premaster"
+    public static let trackPattern = "{nr}-{artist}-{title}-{version}"
+    public static let sidePattern = "{artist}-{album}-side-{side}-{version}"
+    /// The defaults before `{version}`; a remembered one is read as today's default.
+    public static let oldTrackPattern = "{nr}-{artist}-{title}-premaster"
+    public static let oldSidePattern = "{artist}-{album}-side-{side}-premaster"
     /// The token names a pattern may hold, without braces.
-    public static let tokens: Set<String> = ["nr", "artist", "album", "title", "side"]
+    public static let tokens: Set<String> = ["nr", "artist", "album", "title", "side", "version"]
+
+    /// What `{version}` stands for: `premaster` for the pre-master files (and for an export of masters, whose names
+    /// stay as they were), `clean` for the clean ones, `reference-master` for a master written as reference.
+    public static func token(_ version: SequenceVersion, reference: Bool = false) -> String {
+        reference ? "reference-master" : version == .clean ? "clean" : "premaster"
+    }
+
+    /// The name of one file of `version` (or a reference master): a pattern without `{version}` gets "-clean" or
+    /// "-reference-master" appended for those files, so no two files share a name.
+    public static func name(_ pattern: String, version: SequenceVersion, reference: Bool = false, nr: String = "", artist: String = "",
+                            album: String = "", title: String = "", side: String = "") -> String {
+        let token = token(version, reference: reference)
+        let p = token != "premaster" && !pattern.contains("{version}") ? pattern + "-" + token : pattern
+        return name(p, nr: nr, artist: artist, album: album, title: title, side: side, versionToken: token)
+    }
 
     /// The pattern filled in and made safe as a file name, without extension. An empty token takes one separator
     /// next to it along, so "{nr}-{artist}-{title}" without an artist gives "01-Title", not "01--Title".
     public static func name(_ pattern: String, nr: String = "", artist: String = "", album: String = "", title: String = "",
-                            side: String = "") -> String {
-        let values = ["nr": nr, "artist": artist, "album": album, "title": title, "side": side]
+                            side: String = "", versionToken: String = "premaster") -> String {
+        let values = ["nr": nr, "artist": artist, "album": album, "title": title, "side": side, "version": versionToken]
         let separators: Set<Character> = ["-", "_", " ", "."]
         var parts: [(text: String, token: Bool)] = []
         var rest = Substring(pattern)

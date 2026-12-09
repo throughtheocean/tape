@@ -128,10 +128,13 @@ extension EditorController {
 
     // MARK: Editing
 
+    /// An empty title is the one from the master file, which then follows the file again.
     func renameSequenceEntry(_ id: UUID, to title: String) {
+        guard let entry = sequence.entry(id) else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, sequence.entry(id)?.title != trimmed else { return }
-        document.editSequence("Rename") { $0.updateEntry(id) { $0.title = trimmed } }
+        let next = trimmed.isEmpty ? SequenceEntry.title(for: entry.file) : trimmed
+        guard entry.title != next else { return }
+        document.editSequence("Rename") { $0.updateEntry(id) { $0.title = next } }
     }
 
     func setSequenceNote(_ id: UUID, to note: String) {
@@ -227,36 +230,64 @@ extension EditorController {
     // MARK: Files
 
     /// Replace File… and Locate: the entry plays `url` from now on, with its title, trims, fades, gap and note.
-    /// For the pre-master, Locate keeps the offset (the same file somewhere else); Replace finds it anew.
+    /// Locate puts the file the row knew at `url`, for every row that plays it, and keeps the offset; Replace gives
+    /// the row's track another file, and finds a pre-master's offset anew unless it was set by hand.
     func replaceSequenceFile(_ id: UUID, with url: URL, actionName: String = "Replace File", version: SequenceVersion = .master) {
         do {
             let file = try SequenceFile.read(url)
-            switch version {
-            case .master:
-                document.editSequence(actionName) { SequenceOperations.replaceFile(&$0, id: id, with: file) }
-            case .premaster:
-                let locating = actionName == "Locate"
-                document.editSequence(locating ? "Locate Pre-master" : "Replace Pre-master") { s in
-                    s.updateEntry(id) { e in
-                        // Located (the same file elsewhere) or set by hand: the offset stays. A replaced file then
-                        // asks for a check; one found automatically is found again.
-                        if var p = e.premaster, locating || p.setByHand {
-                            p.file = file
-                            e.premaster = p
-                        } else {
-                            e.premaster = PremasterSource(file: file)
-                        }
-                    }
+            let locating = actionName == "Locate"
+            let name = version == .master ? actionName : locating ? "Locate \(version.title)" : "Replace \(version.title)"
+            let kept = version == .master && !locating ? document.project.titlesKept(replacing: id, with: file) : []
+            document.apply(name) { p in
+                if locating { return p.relocate(row: id, version, to: file, as: .other) }
+                switch version {
+                case .master:
+                    p.replaceMaster(row: id, with: file)
+                case .premaster, .clean:
+                    // A replaced file then asks for a check of an offset set by hand; one found automatically is
+                    // found again.
+                    TapeDocument.setVersion(&p, id, version, file)
                 }
             }
+            document.titleKept = Set(kept)
             document.checkSequenceFiles()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    /// Use File Name as Title: the rows of `ids` whose title is not their master's file name.
+    func rowsToRetitle(_ ids: Set<UUID>) -> [UUID] { sequence.rowsToRetitle(ids) }
+
+    /// Each of the rows gets its master's file name as title, so it follows the file again. One undo step.
+    func useFileNameAsTitle(_ ids: Set<UUID>) {
+        guard !rowsToRetitle(ids).isEmpty else { return }
+        document.editSequence("Use File Name as Title") { $0.useFileNameAsTitle(ids) }
+    }
+
+    /// Paste Titles: with rows selected, text with one title per line sets them in order, after asking. One undo step.
+    /// Nil when there is nothing to paste onto: no rows, or no line.
+    func pasteTitles(_ text: String) -> (message: String, info: String)? {
+        let titles = TapeSequence.pastedTitles(text)
+        let (rows, dropped) = sequence.pasteTitles(titles, onto: sequenceSelection)
+        guard !rows.isEmpty else { return nil }
+        let message = rows.count == 1 ? "Set 1 title?" : "Set \(rows.count) titles?"
+        var info: [String] = []
+        if dropped > 0 { info.append("The text has \(titles.count) lines for \(rows.count) rows; the last \(dropped == 1 ? "line is" : "\(dropped) lines are") dropped.") }
+        let kept = sequenceSelection.count - rows.count
+        if kept > 0 { info.append("\(kept == 1 ? "1 selected row keeps its" : "\(kept) selected rows keep their") title\(kept == 1 ? "" : "s").") }
+        info.append("Pasted titles count as entered: Replace File keeps them.")
+        return (message, info.joined(separator: " "))
+    }
+
+    func applyPastedTitles(_ text: String) {
+        let titles = TapeSequence.pastedTitles(text), ids = sequenceSelection
+        guard !sequence.pasteTitles(titles, onto: ids).rows.isEmpty else { return }
+        document.editSequence("Paste Titles") { $0.setPastedTitles(titles, onto: ids) }
+    }
+
     /// The file as it is now and the state on disk, for the row.
-    func fileState(_ entry: SequenceEntry) -> SequenceFileState { document.sequenceFileStates[entry.id] ?? .unchanged }
+    func fileState(_ entry: SequenceEntry) -> SequenceFileState { document.fileState(entry) ?? .unchanged }
 
     /// Gains in dB that Match Loudness applies to `version` while listening, by entry id; empty when it is off.
     /// Every version that can be heard counts toward the quietest, so both positions of the switch play every track
@@ -268,20 +299,20 @@ extension EditorController {
         var readings: [(UUID, Double)] = []
         for e in sequence.entries {
             if let l = loudness(e, .master) { readings.append((e.id, l)) }
-            if let l = loudness(e, .premaster) { readings.append((UUID(), l)) }
+            for v in SequenceVersion.aligned { if let l = loudness(e, v) { readings.append((UUID(), l)) } }
         }
         guard let quietest = readings.map(\.1).filter(\.isFinite).min() else { return [:] }
         var out: [UUID: Double] = [:]
         for e in sequence.entries {
-            let v: SequenceVersion = version == .premaster && doc.take(e, .premaster) != nil ? .premaster : .master
-            if let l = loudness(e, v), l.isFinite { out[e.id] = min(0, quietest - l) }
+            if let l = loudness(e, shownVersion(e, version)), l.isFinite { out[e.id] = min(0, quietest - l) }
         }
         return out
     }
 
     /// The file of the version a row plays now.
     func shownFile(_ e: SequenceEntry) -> SequenceFile {
-        shownVersion(e) == .premaster ? document.take(e, .premaster)?.file ?? document.currentFile(e) : document.currentFile(e)
+        let v = shownVersion(e)
+        return v == .master ? document.currentFile(e) : document.take(e, v)?.file ?? document.currentFile(e)
     }
 
     /// The checks on what the switch plays now: format, loudness and peaks of the shown version, and the
@@ -291,8 +322,8 @@ extension EditorController {
         return SequenceChecks.run(sequence, timeline: sides ? sequenceTimeline : nil, file: { shownFile($0) },
                                   measurement: { d.sequenceMeasurement(for: $0, shownVersion($0)) },
                                   missing: d.isMissing,
-                                  changed: { d.isChanged($0) || (shownVersion($0) == .premaster && d.isPremasterChanged($0)) },
-                                  coverage: { d.take($0, .premaster)?.coverageWarnings ?? [] })
+                                  changed: { d.isChanged($0) || (shownVersion($0) != .master && d.isChanged($0, shownVersion($0))) },
+                                  coverage: { e in SequenceVersion.aligned.flatMap { d.take(e, $0)?.coverageWarnings ?? [] } })
     }
 
     /// The gains of what the switch plays now.
@@ -300,26 +331,26 @@ extension EditorController {
 
     // MARK: Pre-masters
 
-    /// A file dropped onto a row, or chosen: it becomes the row's pre-master and is aligned in the background.
-    func setPremaster(_ id: UUID, url: URL) {
+    /// A file dropped onto a row, or chosen: it becomes the row's pre-master (or clean version) and is aligned in the
+    /// background.
+    func setPremaster(_ id: UUID, url: URL, version: SequenceVersion = .premaster) {
         do {
-            try document.setPremaster(id, url: url)
+            try document.setPremaster(id, url: url, version: version)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    func removeSelectedPremasters() {
-        let ids = Set(selectedSequenceEntries.filter { $0.premaster != nil }.map(\.id))
+    func removeSelectedPremasters(_ version: SequenceVersion = .premaster) {
+        let ids = Set(selectedSequenceEntries.filter { $0.source(version) != nil }.map(\.id))
         guard !ids.isEmpty else { return NSSound.beep() }
-        document.removePremasters(ids)
+        document.removePremasters(ids, version)
     }
 
-    /// V: Master or Pre-master.
-    /// The playhead `differencePreRoll` seconds before the first part where the row's master and pre-master differ,
-    /// inside the row, so play and V compare them there.
-    func goToDifference(_ id: UUID) {
-        guard let e = sequence.entry(id), case let .differs(d)? = document.premasterDifference(e), let first = d.spans.first,
+    /// The playhead `differencePreRoll` seconds before the first part where the row's master and pre-master (or
+    /// `version`) differ, inside the row, so play and the switch compare them there.
+    func goToDifference(_ id: UUID, _ version: SequenceVersion = .premaster) {
+        guard let e = sequence.entry(id), case let .differs(d)? = document.premasterDifference(e, version), let first = d.spans.first,
               let slot = sequenceTimeline.slot(id) else { return NSSound.beep() }
         let rate = sequenceTimeline.rate
         let within = Int64(((first.start - Self.differencePreRoll) * rate).rounded()) - slot.sourceIn
@@ -329,5 +360,9 @@ extension EditorController {
 
     static let differencePreRoll = 3.0
 
-    func toggleSequenceVersion() { sequenceVersion = sequenceVersion == .master ? .premaster : .master }
+    /// V: back to the position the switch was in before (Master and Pre-master until another has been chosen).
+    func toggleSequenceVersion() {
+        sequenceVersion = previousSequenceVersion == sequenceVersion ? (sequenceVersion == .master ? .premaster : .master)
+            : previousSequenceVersion
+    }
 }

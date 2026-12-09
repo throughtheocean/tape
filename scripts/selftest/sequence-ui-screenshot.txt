@@ -1,0 +1,33 @@
+# A screenshot of Sequence at the default window size (1400 x 860) with the 0.15.1 and 0.15.2 changes in view: the
+# album header, no record strip, Match Loudness and Export Pre-master… in the toolbar, pasted titles with their mark,
+# a long title cut in the middle, "Title kept" after a Replace File, the Inspector's title line.
+# Media: python3 scripts/selftest/make-handover-album.py. Writes /tmp/tape-sequence-0.15.2.png.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+sequence albumfield artist click
+sequence albumfield artist type Maik Bluhm
+sequence albumfield artist tab
+sequence albumfield album type Gate of Years
+sequence albumfield album return
+sequence click 1
+sequence click 4 shift
+pasteboard Night Drive|Halo (A Very Long Title That Does Not Fit Under The Row At All)|Paper Moon|Saltwater
+menu Paste
+alertbutton Set Titles
+shell mkdir -p /tmp/tape-handover/Copies
+shell cp "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/Copies/03 Paper Moon v2_MST.wav"
+sequence replace 3 "/tmp/tape-handover/Copies/03 Paper Moon v2_MST.wav"
+sequence click 2
+key opt+cmd+i
+sequence measured
+key 2
+sequence status
+wait 1
+snapshot /tmp/tape-sequence-0.15.2.png
+quit

@@ -130,16 +130,30 @@ public struct FileStamp: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Which file of a row plays and is shown: the master (the row's `file`) or its pre-master.
+/// Which file of a row plays and is shown: the master (the row's `file`), its pre-master or its clean version.
 public enum SequenceVersion: String, Codable, Sendable, CaseIterable {
-    case master, premaster
+    case master, premaster, clean
 
-    public var title: String { self == .master ? "Master" : "Pre-master" }
+    public var title: String {
+        switch self {
+        case .master: return "Master"
+        case .premaster: return "Pre-master"
+        case .clean: return "Clean"
+        }
+    }
+
+    /// "master", "pre-master", "clean", inside a sentence.
+    public var word: String { self == .premaster ? "pre-master" : rawValue }
+
+    /// The versions a row may have besides its master, each placed against the master by an offset.
+    public static let aligned: [SequenceVersion] = [.premaster, .clean]
 }
 
 /// The pre-master of a row: the same music without the limiter, in its own file, which starts and ends elsewhere.
 /// `offset` places it: the time in the pre-master where the master's first sample sits. Nothing shifts, stretches or
 /// resamples either file because of it; it only says where the row's range, trims and fades land in the pre-master.
+/// A row's clean version (the take without the master bus chain) is held the same way, its offset also against the
+/// master.
 public struct PremasterSource: Codable, Equatable, Hashable, Sendable {
     public var file: SequenceFile
     /// Seconds, signed: negative when the master starts before the pre-master does. Nil until found or set.
@@ -322,9 +336,12 @@ public extension PremasterAlignment.Difference {
 public struct SequenceEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: UUID
     /// The master: what the row plays with the switch on Master, and the time base of trims and fades.
-    public var file: SequenceFile
+    /// Set inside TapeCore only: a row in a project changes its files through the calls on `Project`.
+    public internal(set) var file: SequenceFile
     /// The same music without the limiter, optional.
-    public var premaster: PremasterSource?
+    public internal(set) var premaster: PremasterSource?
+    /// The same take without the master bus chain, optional. Its offset is against the master too.
+    public internal(set) var clean: PremasterSource?
     /// What the export names the track. Starts as the file name without extension.
     public var title: String
     /// First file frame played.
@@ -341,11 +358,12 @@ public struct SequenceEntry: Codable, Equatable, Hashable, Identifiable, Sendabl
 
     public init(id: UUID = UUID(), file: SequenceFile, title: String? = nil, trimStart: Int64 = 0, trimEnd: Int64? = nil,
                 fadeIn: Fade = .none, fadeOut: Fade = .none, gap: Double = TapeSequence.standardGap, note: String = "",
-                premaster: PremasterSource? = nil) {
+                premaster: PremasterSource? = nil, clean: PremasterSource? = nil) {
         self.id = id
         self.file = file
         self.premaster = premaster
-        self.title = title ?? file.baseName
+        self.clean = clean
+        self.title = title ?? Self.title(for: file)
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.fadeIn = fadeIn
@@ -354,14 +372,15 @@ public struct SequenceEntry: Codable, Equatable, Hashable, Identifiable, Sendabl
         self.note = note
     }
 
-    private enum Keys: String, CodingKey { case id, file, title, trimStart, trimEnd, fadeIn, fadeOut, gap, note, premaster }
+    private enum Keys: String, CodingKey { case id, file, title, trimStart, trimEnd, fadeIn, fadeOut, gap, note, premaster, clean }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         id = try c.decode(UUID.self, forKey: .id)
         file = try c.decode(SequenceFile.self, forKey: .file)
         premaster = try c.decodeIfPresent(PremasterSource.self, forKey: .premaster)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? file.baseName
+        clean = try c.decodeIfPresent(PremasterSource.self, forKey: .clean)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? Self.title(for: file)
         trimStart = try c.decodeIfPresent(Int64.self, forKey: .trimStart) ?? 0
         trimEnd = try c.decodeIfPresent(Int64.self, forKey: .trimEnd)
         fadeIn = try c.decodeIfPresent(Fade.self, forKey: .fadeIn) ?? .none
@@ -382,6 +401,38 @@ public struct SequenceEntry: Codable, Equatable, Hashable, Identifiable, Sendabl
         try c.encode(gap, forKey: .gap)
         try c.encode(note, forKey: .note)
         try c.encodeIfPresent(premaster, forKey: .premaster)
+        try c.encodeIfPresent(clean, forKey: .clean)
+    }
+
+    /// The pre-master or the clean version; nil for the master and for a version the row does not have.
+    public func source(_ version: SequenceVersion) -> PremasterSource? {
+        switch version {
+        case .master: return nil
+        case .premaster: return premaster
+        case .clean: return clean
+        }
+    }
+
+    mutating func setSource(_ version: SequenceVersion, _ source: PremasterSource?) {
+        switch version {
+        case .master: break
+        case .premaster: premaster = source
+        case .clean: clean = source
+        }
+    }
+
+    /// The versions the row has: "M P C", "M P", "M C", "M".
+    public var versionBadge: String {
+        (["M"] + SequenceVersion.aligned.filter { self.source($0) != nil }.map { $0 == .premaster ? "P" : "C" }).joined(separator: " ")
+    }
+
+    /// The title a row gets from its master file. A row whose title is still this one follows its master: Replace
+    /// File and Locate give it the new file's; any other title was entered and stays.
+    public static func title(for file: SequenceFile) -> String { file.baseName }
+
+    /// The title of `new` when the row's title is the one `old` gave, else the row's own.
+    func title(replacing old: SequenceFile, with new: SequenceFile) -> String {
+        title == Self.title(for: old) ? Self.title(for: new) : title
     }
 
     /// The played part of a file of `frameCount` frames: the trims clamped to the file.
@@ -475,17 +526,20 @@ public struct TapeSequence: Codable, Equatable, Sendable {
     public var defaultGap: Double
     public var sideTarget: SideTarget
     public var items: [SequenceItem]
+    /// "Note to the engineer": printed at the top of the export's tracklist. Several lines.
+    public var engineerNote: String
 
     public init(artist: String = "", album: String = "", defaultGap: Double = TapeSequence.standardGap,
-                sideTarget: SideTarget = SideTarget(), items: [SequenceItem] = []) {
+                sideTarget: SideTarget = SideTarget(), items: [SequenceItem] = [], engineerNote: String = "") {
         self.artist = artist
         self.album = album
         self.defaultGap = defaultGap
         self.sideTarget = sideTarget
         self.items = items
+        self.engineerNote = engineerNote
     }
 
-    private enum Keys: String, CodingKey { case artist, album, defaultGap, sideTarget, items }
+    private enum Keys: String, CodingKey { case artist, album, defaultGap, sideTarget, items, engineerNote }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -494,6 +548,18 @@ public struct TapeSequence: Codable, Equatable, Sendable {
         defaultGap = try c.decodeIfPresent(Double.self, forKey: .defaultGap) ?? Self.standardGap
         sideTarget = try c.decodeIfPresent(SideTarget.self, forKey: .sideTarget) ?? SideTarget()
         items = try c.decodeIfPresent([SequenceItem].self, forKey: .items) ?? []
+        engineerNote = try c.decodeIfPresent(String.self, forKey: .engineerNote) ?? ""
+    }
+
+    /// An empty note is left out, so a document without one is written as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(artist, forKey: .artist)
+        try c.encode(album, forKey: .album)
+        try c.encode(defaultGap, forKey: .defaultGap)
+        try c.encode(sideTarget, forKey: .sideTarget)
+        try c.encode(items, forKey: .items)
+        if !engineerNote.isEmpty { try c.encode(engineerNote, forKey: .engineerNote) }
     }
 
     /// The tracks in order, without side breaks.

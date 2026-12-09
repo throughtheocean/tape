@@ -93,6 +93,7 @@ public struct SequenceTimeline: Equatable, Sendable {
     /// switch between them keeps running and crossfades like the version compare.
     public static let masterLane = UUID(uuidString: "5E9A0000-0000-4000-8000-00000000000A")!
     public static let premasterLane = UUID(uuidString: "5E9A0000-0000-4000-8000-00000000000B")!
+    public static let cleanLane = UUID(uuidString: "5E9A0000-0000-4000-8000-00000000000C")!
 
     /// One version of a row as playback places it: its loaded source, the offset (seconds, 0 for the master) and the
     /// listening gain.
@@ -108,17 +109,22 @@ public struct SequenceTimeline: Equatable, Sendable {
         }
     }
 
-    /// The regions of both lanes. Each slot keeps its place and length in both: the pre-master lane reads the row's
-    /// pre-master from the master's played part shifted by its offset (silence where the file does not reach), and a
-    /// row without an aligned pre-master plays its master there too. Rows `master` returns nil for stay silent.
+    /// The regions of both lanes, or all three with `clean`. Each slot keeps its place and length in each: the
+    /// pre-master lane reads the row's pre-master from the master's played part shifted by its offset (silence where
+    /// the file does not reach), and a row without an aligned pre-master plays its master there too. The clean lane
+    /// does the same with the clean version, and a row without one plays what its pre-master lane plays. Rows `master`
+    /// returns nil for stay silent.
     public func laneRegions(_ sequence: TapeSequence, master: (SequenceEntry) -> LanePart?,
-                            premaster: (SequenceEntry) -> LanePart?) -> [Region] {
+                            premaster: (SequenceEntry) -> LanePart?, clean: ((SequenceEntry) -> LanePart?)? = nil) -> [Region] {
         let entries = Dictionary(sequence.entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var out: [Region] = []
         for s in slots where s.length > 0 {
             guard let e = entries[s.entryID] else { continue }
             let m = master(e)
-            for (lane, part) in [(Self.masterLane, m), (Self.premasterLane, premaster(e) ?? m)] {
+            let p = premaster(e) ?? m
+            var lanes = [(Self.masterLane, m), (Self.premasterLane, p)]
+            if let clean { lanes.append((Self.cleanLane, clean(e) ?? p)) }
+            for (lane, part) in lanes {
                 guard let part else { continue }
                 let shift = Int64((part.offset * rate).rounded())
                 out.append(Region(id: s.entryID, name: e.title, trackId: lane, sourceId: part.sourceID,

@@ -1,0 +1,96 @@
+# Replace File takes the new file's title when the row's title came from the file; a title entered by hand stays.
+# Media: python3 scripts/selftest/make-sequence-media.py (see sequence-step1.txt).
+# Done when: row 1 (title from the file) takes 03's title and its export name follows; row 3, the same track with an
+# entered title, keeps it; one undo brings back file and title; row 2 (entered title) keeps it on replace; a cleared
+# title becomes the file's and then follows the next replace; the pre-master never changes a title.
+# 0.15.1: Replace File on row 1 says "Title kept" on row 3 until the next edit. A master renamed in the Finder, with
+# the project open and with it closed, retitles row 2 (title from the file) and leaves an entered title; a renamed
+# pre-master changes no title. Use File Name as Title on rows 1 to 3 with row 2 already matching changes two, one
+# undo brings both back, and it is off when nothing would change.
+wait 1
+key cmd+shift+r
+sequence drop end /tmp/tape-seq-01.wav /tmp/tape-seq-02.wav /tmp/tape-seq-01.wav
+sequence waitloaded
+sequence mute
+sequence title 2 My Title
+sequence fieldkey return
+sequence title 3 Reprise
+sequence fieldkey return
+sequence sides
+
+# Replace on row 1: its track is also row 3's.
+sequence replace 1 /tmp/tape-seq-03.wav
+sequence entry 1
+sequence entry 3
+sequence sides
+key cmd+z
+sequence log undo: file and title back together
+sequence entry 1
+sequence entry 3
+sequence sides
+
+# An entered title stays.
+sequence replace 2 /tmp/tape-seq-04.wav
+sequence entry 2
+
+# Cleared: the file's title, which follows the next replace.
+sequence title 2
+sequence fieldkey return
+sequence entry 2
+sequence replace 2 /tmp/tape-seq-05.wav
+sequence entry 2
+
+# The pre-master does not change a title.
+sequence setpre 2 /tmp/tape-seq-06.wav
+sequence entry 2
+sequence sides
+
+# Replace File keeps row 3's entered title and says so once; the next edit takes the line away.
+sequence replace 1 /tmp/tape-seq-03.wav
+sequence titlestate 1
+sequence titlestate 3
+sequence status
+sequence gaptype 1 2.5
+sequence titlestate 3
+
+# Renamed in the Finder with the project open: row 2's title from the file follows, row 3's entered one stays.
+shell mv /tmp/tape-seq-05.wav /tmp/tape-seq-05-v2.wav
+sequence checkfiles
+sequence entry 2
+sequence titlestate 2
+sequence titlestate 3
+key cmd+z
+sequence log undo: the gap edit; the rename has no undo step and the file check after undo finds it again
+sequence entry 1
+sequence entry 2
+
+# A renamed pre-master changes no title.
+shell mv /tmp/tape-seq-06.wav /tmp/tape-seq-06-v2.wav
+sequence checkfiles
+sequence entry 2
+
+# Renamed with the project closed: opening follows the title rule. The media get their names back.
+sequence reopen mv /tmp/tape-seq-05-v2.wav /tmp/tape-seq-05.wav
+sequence entry 2
+sequence titlestate 2
+shell mv /tmp/tape-seq-06-v2.wav /tmp/tape-seq-06.wav
+sequence checkfiles
+
+# Use File Name as Title: rows 1 and 3 change, row 2 already matches; one undo brings both back.
+sequence title 1 Mine
+sequence fieldkey return
+sequence click 1
+sequence click 3 shift
+menu Use File Name as Title
+sequence titlestate 1
+sequence titlestate 2
+sequence titlestate 3
+sequence sides
+key cmd+z
+sequence log undo: both titles back
+sequence titlestate 1
+sequence titlestate 3
+key cmd+shift+z
+sequence click 2
+menu Use File Name as Title
+quit

@@ -83,7 +83,7 @@ sequence checkfiles
 sequence entry 16 missing
 snapshot /tmp/tape-seq-missing.png
 sequence replace 16 /tmp/tape-seq-bounce-moved.wav
-sequence entry 16 replaced: title, trims, fades, gap and note kept
+sequence entry 16 replaced: the new file's title (it came from the file), trims, fades, gap and note kept
 
 # Reopen: everything comes back.
 sequence sides

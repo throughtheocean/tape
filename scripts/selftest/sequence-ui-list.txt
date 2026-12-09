@@ -1,0 +1,102 @@
+# Sequence UI list (0.15.2): the record strip and the toolbar by mode, Paste Titles, the album header, and the sheet
+# leaving a note of mine alone.
+# Media: python3 scripts/selftest/make-handover-album.py (12 masters with pre-masters and cleans in /tmp/tape-handover).
+# Done when: Single shows the record strip, Split, Cut Out, the track popup and Only; Sequence hides them and shows
+# Match Loudness (its on state) and Export Pre-master… with the version switch; Multi, Compare and Single show the
+# strip again. Twelve lines onto twelve rows ask "Set 12 titles?", set them in order and one undo restores them; fourteen
+# lines onto twelve say two are dropped; ten lines onto twelve leave rows 11 and 12; empty lines are skipped; a pasted
+# title stays through Replace File. Artist and Album edit in place: Return confirms, Escape cancels, Tab goes to Album.
+# A note of mine is unchanged with the reference box on; an empty note gets the offer.
+shell rm -rf /tmp/tape-handover/ExportUI
+wait 1
+topbar
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+
+# 1 and 2: the record strip and the four controls are gone; Match Loudness and Export Pre-master… are there.
+topbar
+key m
+topbar sequence-match-on
+key m
+
+# 7: Artist and Album in the list header.
+sequence albumfield artist click
+sequence albumfield artist type Maik Bluhm
+sequence albumfield artist tab
+sequence albumfield album type Gate of Years
+sequence albumfield album return
+sequence albumfield album click
+sequence albumfield album type Not This
+sequence albumfield album escape
+key cmd+z
+sequence log undo: the album
+key cmd+shift+z
+
+# 5: Paste Titles. Twelve lines onto twelve rows, one undo.
+sequence click 1
+sequence click 12 shift
+pasteboard Intro|Night Drive|Halo||Paper Moon|Saltwater|Glass House|Undertow|Fever Dream|Lantern|Mastermind|Low Tide|Northern Line
+menu Paste
+alert
+alertbutton Set Titles
+sequence sides
+key cmd+z
+sequence log undo: twelve titles back
+sequence sides
+
+# Fourteen lines onto twelve rows: two dropped, the question says so.
+pasteboard 1|2|3|4|5|6|7|8|9|10|11|12|13|14
+menu Paste
+alert
+alertbutton Set Titles
+sequence sides
+key cmd+z
+
+# Ten lines onto twelve rows: rows 11 and 12 keep theirs.
+pasteboard A|B|C|D|E|F|G|H|I|J
+menu Paste
+alert
+alertbutton Set Titles
+sequence sides
+sequence titlestate 1
+key cmd+z
+
+# Twelve lines onto rows 3 to 12 (ten rows): two dropped.
+sequence click 3
+sequence click 12 shift
+pasteboard Intro|Night Drive|Halo|Paper Moon|Saltwater|Glass House|Undertow|Fever Dream|Lantern|Mastermind|Low Tide|Northern Line
+menu Paste
+alert
+alertbutton Cancel
+sequence sides
+
+# A pasted title stays through Replace File.
+sequence click 1
+pasteboard Opening
+menu Paste
+alertbutton Set Titles
+sequence replace 1 "/tmp/tape-handover/masters/02 Halo master v3.wav"
+sequence titlestate 1
+key cmd+z
+key cmd+z
+
+# 8: a note of mine with the reference box on stays as it is; an empty one gets the offer.
+sequence setnote Mine. Please call me before you start.
+sequence premaster /tmp/tape-handover/ExportUI tracks reference plan
+sequence setnote
+sequence premaster /tmp/tape-handover/ExportUI tracks reference plan
+sequence premaster /tmp/tape-handover/ExportUI tracks plan
+
+# The strip comes back in Multi, Compare and Single.
+key cmd+shift+m
+topbar
+key cmd+shift+c
+topbar
+key cmd+shift+c
+topbar
+quit

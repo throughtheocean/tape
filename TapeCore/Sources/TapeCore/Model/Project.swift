@@ -253,8 +253,21 @@ public struct Project: Equatable, Sendable {
     /// Never empty.
     public var tracks: [Track]
     public var master: Master
-    /// The running order of the Sequence view, apart from the timeline; nil until the first file is added.
-    public var sequence: TapeSequence?
+    /// The files, tracks and alignments the sequence plays.
+    public internal(set) var facts = SequenceFacts()
+    /// The sequence's decisions; nil until the first file is added.
+    var sequenceRows: SequenceRows?
+    var joinedSequence: TapeSequence?
+    /// Track id by row id.
+    var rowTracks: [UUID: UUID] = [:]
+
+    /// The running order of the Sequence view, apart from the timeline, with each row's files and alignment; nil
+    /// until the first file is added. Setting it changes decisions and adds rows; files and alignments of rows it
+    /// has change only through the calls on `Project` (`updateFile`, `replaceMaster`, `setPremaster`, …).
+    public var sequence: TapeSequence? {
+        get { joinedSequence }
+        set { store(newValue, importing: false) }
+    }
 
     public init(sessionRate: Double? = nil, channelCount: Int = 2, sources: [SourceRef] = [], regions: [Region] = [],
                 tracks: [Track] = [], master: Master = Master(), sequence: TapeSequence? = nil) {
@@ -264,8 +277,14 @@ public struct Project: Equatable, Sendable {
         self.regions = regions
         self.tracks = tracks.isEmpty ? [Track(id: Track.firstID, name: "Track 1", color: 0)] : tracks
         self.master = master
-        self.sequence = sequence
+        store(sequence, importing: true)
         assignOrphans()
+    }
+
+    /// The same document: what the timeline and the sequence's rows show. The ids of files and tracks are not part.
+    public static func == (a: Project, b: Project) -> Bool {
+        a.sessionRate == b.sessionRate && a.channelCount == b.channelCount && a.sources == b.sources && a.regions == b.regions
+            && a.tracks == b.tracks && a.master == b.master && a.sequence == b.sequence
     }
 
     public var length: Int64 { regions.map(\.end).max() ?? 0 }
@@ -343,7 +362,7 @@ extension Project: Codable {
         channelCount = try c.decode(Int.self, forKey: .channelCount)
         sources = try c.decode([SourceRef].self, forKey: .sources)
         master = try c.decodeIfPresent(Master.self, forKey: .master) ?? Master()
-        sequence = try c.decodeIfPresent(TapeSequence.self, forKey: .sequence)
+        let sequence = try c.decodeIfPresent(TapeSequence.self, forKey: .sequence)
         if let files = try c.decodeIfPresent([TrackFile].self, forKey: .tracks) {
             tracks = files.map { Track(id: $0.id, name: $0.name, color: $0.color, gainDB: $0.gainDB, pan: $0.pan,
                                        mute: $0.mute, solo: $0.solo, magnetic: $0.magnetic ?? false,
@@ -357,6 +376,7 @@ extension Project: Codable {
             tracks = []
             regions = try c.decode([VersionOneRegion].self, forKey: .regions).map(\.region)
         }
+        store(sequence, importing: true)
         sortRegions()
     }
 
@@ -424,6 +444,29 @@ public struct ViewState: Codable, Equatable, Sendable {
     private enum Keys: String, CodingKey {
         case playhead, range, loopEnabled, viewStart, samplesPerPoint, amplitudeZoom
         case multitrack, compare, sequence, sequencePlayhead, sequenceVersion, selectedTrack, laneHeight, expandSelected, laneScroll
+        /// The switch on Clean: written as `sequenceVersion` "premaster" plus this, so a build without the clean
+        /// version reads a switch it knows (and finds the field it does not know).
+        case sequenceClean
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(playhead, forKey: .playhead)
+        try c.encodeIfPresent(range, forKey: .range)
+        try c.encode(loopEnabled, forKey: .loopEnabled)
+        try c.encode(viewStart, forKey: .viewStart)
+        try c.encodeIfPresent(samplesPerPoint, forKey: .samplesPerPoint)
+        try c.encode(amplitudeZoom, forKey: .amplitudeZoom)
+        try c.encode(multitrack, forKey: .multitrack)
+        try c.encode(compare, forKey: .compare)
+        try c.encode(sequence, forKey: .sequence)
+        try c.encode(sequencePlayhead, forKey: .sequencePlayhead)
+        try c.encode(sequenceVersion == .clean ? .premaster : sequenceVersion, forKey: .sequenceVersion)
+        if sequenceVersion == .clean { try c.encode(true, forKey: .sequenceClean) }
+        try c.encodeIfPresent(selectedTrack, forKey: .selectedTrack)
+        try c.encode(laneHeight, forKey: .laneHeight)
+        try c.encode(expandSelected, forKey: .expandSelected)
+        try c.encode(laneScroll, forKey: .laneScroll)
     }
 
     /// Fields missing from older files keep their defaults.
@@ -440,6 +483,7 @@ public struct ViewState: Codable, Equatable, Sendable {
         sequence = try c.decodeIfPresent(Bool.self, forKey: .sequence) ?? false
         sequencePlayhead = try c.decodeIfPresent(Int64.self, forKey: .sequencePlayhead) ?? 0
         sequenceVersion = try c.decodeIfPresent(SequenceVersion.self, forKey: .sequenceVersion) ?? .master
+        if try c.decodeIfPresent(Bool.self, forKey: .sequenceClean) == true { sequenceVersion = .clean }
         selectedTrack = try c.decodeIfPresent(UUID.self, forKey: .selectedTrack)
         laneHeight = try c.decodeIfPresent(Double.self, forKey: .laneHeight) ?? 80
         expandSelected = try c.decodeIfPresent(Bool.self, forKey: .expandSelected) ?? false
@@ -473,7 +517,9 @@ public struct ProjectFile: Codable, Equatable, Sendable {
     /// The oldest format that holds everything in `file`, so older builds keep reading what they can.
     public static func version(for file: ProjectFile) -> Int {
         guard let sequence = file.document.sequence else { return currentVersion }
-        if sequence.entries.contains(where: { $0.premaster != nil }) || file.view.sequenceVersion != .master { return premasterVersion }
+        if sequence.entries.contains(where: { $0.premaster != nil || $0.clean != nil }) || file.view.sequenceVersion != .master {
+            return premasterVersion
+        }
         return sequenceVersion
     }
 }

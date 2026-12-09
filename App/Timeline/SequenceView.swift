@@ -29,14 +29,19 @@ struct SequenceColumns {
     }
 }
 
-/// Sequence view: header, the list of tracks in a scroll view, and a footer with the total length.
+/// Sequence view: artist and album, the column header, the list of tracks in a scroll view, and a footer with the
+/// total length.
 @MainActor
-final class SequenceView: NSView {
+final class SequenceView: NSView, NSTextFieldDelegate {
     let editor: EditorController
     let list: SequenceListView
     private let scroll = NSScrollView()
     private var drawnFooter = ""
+    /// Artist and album, edited in place with a click: Return confirms, Escape cancels, Tab goes from Artist to Album.
+    let artistField = SequenceView.titleField("Artist", weight: .semibold)
+    let albumField = SequenceView.titleField("Album", weight: .regular)
 
+    static let albumHeight: CGFloat = 36
     static let headerHeight: CGFloat = 26
     static let footerHeight: CGFloat = 30
 
@@ -58,6 +63,61 @@ final class SequenceView: NSView {
         scroll.scrollerStyle = .overlay
         scroll.contentView.postsBoundsChangedNotifications = true
         addSubview(scroll)
+        for f in [artistField, albumField] {
+            f.delegate = self
+            addSubview(f)
+        }
+        artistField.nextKeyView = albumField
+        showAlbum()
+    }
+
+    private static func titleField(_ placeholder: String, weight: NSFont.Weight) -> NSTextField {
+        let f = NSTextField(string: "")
+        f.placeholderString = placeholder
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: 15, weight: weight)
+        f.textColor = weight == .regular ? Theme.secondaryText : Theme.primaryText
+        f.lineBreakMode = .byTruncatingTail
+        f.cell?.isScrollable = true
+        f.toolTip = "Click to edit. Return confirms, Escape cancels, Tab goes on to the album."
+        return f
+    }
+
+    /// The fields show the sequence's artist and album, except while one is being edited.
+    private func showAlbum() {
+        let s = editor.sequence
+        if artistField.currentEditor() == nil, artistField.stringValue != s.artist { artistField.stringValue = s.artist }
+        if albumField.currentEditor() == nil, albumField.stringValue != s.album { albumField.stringValue = s.album }
+    }
+
+    private func commitAlbum(_ field: NSTextField) {
+        let v = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if field === artistField, v != editor.sequence.artist { editor.document.editSequence("Artist") { $0.artist = v } }
+        if field === albumField, v != editor.sequence.album { editor.document.editSequence("Album") { $0.album = v } }
+        field.stringValue = field === artistField ? editor.sequence.artist : editor.sequence.album
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard let field = control as? NSTextField else { return false }
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            field.stringValue = field === artistField ? editor.sequence.artist : editor.sequence.album
+            window?.makeFirstResponder(list)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            commitAlbum(field)
+            window?.makeFirstResponder(list)
+            return true
+        default:
+            return false
+        }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        commitAlbum(field)
     }
 
     @available(*, unavailable)
@@ -67,14 +127,21 @@ final class SequenceView: NSView {
 
     override func layout() {
         super.layout()
-        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width,
-                              height: max(0, bounds.height - Self.headerHeight - Self.footerHeight))
+        let top = Self.albumHeight + Self.headerHeight
+        scroll.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - Self.footerHeight))
+        let cols = SequenceColumns(width: bounds.width)
+        let artistWidth = min(320, max(140, bounds.width * 0.28))
+        artistField.frame = NSRect(x: cols.number.lowerBound - 2, y: 9, width: artistWidth, height: 21)
+        albumField.frame = NSRect(x: artistField.frame.maxX + 12, y: 9,
+                                  width: min(420, max(140, bounds.width - artistField.frame.maxX - 12 - SequenceColumns.padding)),
+                                  height: 21)
         list.fitSize(to: scroll.contentSize)
         needsDisplay = true
     }
 
     /// Called every display frame while the view is shown.
     func refresh() {
+        showAlbum()
         list.fitSize(to: scroll.contentSize)
         list.refresh()
         let footer = footerText
@@ -104,7 +171,7 @@ final class SequenceView: NSView {
         func label(_ text: String, _ col: ClosedRange<CGFloat>, right: Bool = false) {
             let size = (text as NSString).size(withAttributes: attrs)
             let x = right ? col.upperBound - size.width : col.lowerBound
-            (text as NSString).draw(at: NSPoint(x: x, y: (Self.headerHeight - size.height) / 2), withAttributes: attrs)
+            (text as NSString).draw(at: NSPoint(x: x, y: Self.albumHeight + (Self.headerHeight - size.height) / 2), withAttributes: attrs)
         }
         label("#", cols.number)
         label("TITLE", cols.title)
@@ -114,7 +181,7 @@ final class SequenceView: NSView {
         label("LOUDNESS", cols.loudness, right: true)
         label("TRUE PEAK", cols.truePeak, right: true)
         Theme.separator.setFill()
-        NSRect(x: 0, y: Self.headerHeight - 1, width: bounds.width, height: 1).fill()
+        NSRect(x: 0, y: Self.albumHeight + Self.headerHeight - 1, width: bounds.width, height: 1).fill()
 
         let footer = NSRect(x: 0, y: bounds.height - Self.footerHeight, width: bounds.width, height: Self.footerHeight)
         Theme.chrome.setFill()
@@ -196,16 +263,17 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     private var lastCursor: UUID?
     private var hoverRow: UUID?
     /// Buttons on a row's status line.
+    /// Each but Locate is for the row's pre-master or clean version.
     enum RowAction: Equatable {
         case locate(SequenceVersion)
         /// The offset set by hand is right for the changed files.
-        case confirm
-        /// Align Pre-master…
-        case align
-        /// The playhead a few seconds before where master and pre-master differ.
-        case goToDifference
+        case confirm(SequenceVersion)
+        /// Align Pre-master… or Align Clean…
+        case align(SequenceVersion)
+        /// The playhead a few seconds before where master and pre-master (or clean) differ.
+        case goToDifference(SequenceVersion)
         /// The difference is heard and meant (this pair of files only).
-        case confirmDifference
+        case confirmDifference(SequenceVersion)
 
         var title: String {
             switch self {
@@ -251,7 +319,8 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         var measuring: SequenceMeasurementKey?
         var measured: Int
         var version: SequenceVersion
-        var aligning: UUID?
+        var aligning: [UUID]?
+        var titleKept: Set<UUID>
     }
 
     enum Handle: Hashable {
@@ -361,16 +430,43 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         needsDisplay = true
     }
 
-    /// The row's files and how sure Tape is of its pre-master's offset; nil for a row without a pre-master.
+    /// The row's files and how sure Tape is of its pre-master's and clean version's offsets; nil for a row with
+    /// neither.
     func toolTip(_ entry: SequenceEntry) -> String? {
-        guard let p = entry.premaster else { return nil }
+        let versions = SequenceVersion.aligned.filter { entry.source($0) != nil }
+        let byHand = Self.titleByHand(entry)
+            ? ["Title entered by hand, the file name is \(SequenceEntry.title(for: entry.file)); it stays on Replace File"] : []
+        guard !versions.isEmpty else { return byHand.first }
         let doc = editor.document
-        var lines = ["Master: \(doc.currentFile(entry).fileName)", "Pre-master: \(p.file.fileName)"]
-        switch doc.premasterStatus(entry) {
+        var lines = ["Master: \(doc.currentFile(entry).fileName)"]
+        for v in versions { lines += toolTip(entry, v) }
+        return (lines + byHand).joined(separator: "\n")
+    }
+
+    static let exportNameAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10),
+                                                                       .foregroundColor: Theme.secondaryText]
+
+    /// The export name as the row shows it in `width`: cut in the middle, so the number at its start and the version
+    /// at its end stay.
+    static func shownExportName(_ name: String, width: CGFloat) -> String {
+        SequenceChecks.middleTruncated(name) { ($0 as NSString).size(withAttributes: exportNameAttributes).width <= width }
+    }
+
+    /// A title that is not the master's file name: entered by hand, so Replace File leaves it.
+    static func titleByHand(_ entry: SequenceEntry) -> Bool { entry.title != SequenceEntry.title(for: entry.file) }
+
+    /// The quiet mark after a title entered by hand.
+    static let byHandMark = "✎"
+
+    private func toolTip(_ entry: SequenceEntry, _ version: SequenceVersion) -> [String] {
+        guard let p = entry.source(version) else { return [] }
+        let doc = editor.document
+        var lines = ["\(version.title): \(p.file.fileName)"]
+        switch doc.premasterStatus(entry, version) {
         case .none: break
-        case .missing: lines.append("Pre-master missing")
+        case .missing: lines.append("\(version.title) missing")
         case .aligning: lines.append("Finding the offset…")
-        case .notAligned: lines.append("Not aligned: the row plays its master")
+        case .notAligned: lines.append(version == .clean ? "Not aligned: the row plays another version in Clean" : "Not aligned: the row plays its master")
         case let .check(offset):
             lines.append(String(format: "Offset %+.4f s, set by hand; a file changed since: check alignment", offset))
         case let .closeCall(offset, other):
@@ -383,14 +479,18 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             lines.append(String(format: "%@ score %.2f (clear from %.2f)", p.setByHand ? "Last automatic match:" : "Match",
                                 c, PremasterAlignment.clearConfidence))
         }
-        switch doc.premasterDifference(entry) {
+        if version == .clean, let pair = p.alignedVersions, let m = doc.cleanMatches[pair] {
+            lines.append(String(format: "Matched against the %@ (master %.2f%@)", m.against.word, m.masterScore,
+                                m.premasterScore.map { String(format: ", pre-master %.2f", $0) } ?? ""))
+        }
+        switch doc.premasterDifference(entry, version) {
         case let .differs(d)?: lines.append(d.confirmed ? "Differs \(d.place), confirmed for these files" : d.warning.prefix(1).uppercased() + d.warning.dropFirst())
         case .clean?: lines.append("Follows the master throughout")
         case .checking?: lines.append("Checking against the master…")
         case .failed?: lines.append("Could not check against the master")
         case nil: break
         }
-        return lines.joined(separator: "\n")
+        return lines
     }
 
     func row(at p: NSPoint) -> Row? { rows.first { $0.rect.minY <= p.y && p.y < $0.rect.maxY } }
@@ -521,7 +621,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
                           playingRow: playingRow, playheadX: playheadX(), insertion: insertion,
                           loading: doc.sequenceLoading.count, zoom: e.sequenceZoom, matchLoudness: e.matchLoudness,
                           measuring: doc.sequenceMeasuring, measured: doc.sequenceMeasurements.count,
-                          version: e.sequenceVersion, aligning: doc.aligningEntry)
+                          version: e.sequenceVersion, aligning: doc.aligningPair, titleKept: doc.titleKept)
     }
 
     /// The playhead's x in its row's waveform, in half points, or -1 outside every track.
@@ -663,14 +763,21 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
 
         let titleWidth = cols.title.upperBound - cols.title.lowerBound
         if editing != .title(id) {
-            (entry.title as NSString).draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 10, width: titleWidth, height: 18),
-                                           withAttributes: attrs(.systemFont(ofSize: 13, weight: .medium), Theme.primaryText, truncate: true))
+            let a = attrs(.systemFont(ofSize: 13, weight: .medium), Theme.primaryText, truncate: true)
+            var width = titleWidth
+            if Self.titleByHand(entry) {
+                let m = attrs(.systemFont(ofSize: 10), Theme.secondaryText.withAlphaComponent(0.55))
+                let markWidth = (Self.byHandMark as NSString).size(withAttributes: m).width
+                width = min(titleWidth - markWidth - 4, ceil((entry.title as NSString).size(withAttributes: a).width))
+                (Self.byHandMark as NSString).draw(at: NSPoint(x: cols.title.lowerBound + width + 4, y: r.minY + 13), withAttributes: m)
+            }
+            (entry.title as NSString).draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 10, width: width, height: 18), withAttributes: a)
         }
         var shown = entry
         if editing == .title(id), let liveTitle { shown.title = liveTitle }
-        (exportName(shown, number: row.number) as NSString)
+        (Self.shownExportName(exportName(shown, number: row.number), width: titleWidth) as NSString)
             .draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 30, width: titleWidth, height: 14),
-                  withAttributes: attrs(.systemFont(ofSize: 10), Theme.secondaryText, truncate: true))
+                  withAttributes: Self.exportNameAttributes)
         drawStatus(row, entry: entry, file: file, issues: issues, at: NSRect(x: cols.title.lowerBound, y: r.minY + 45, width: titleWidth, height: 14))
 
         let wave = waveRect(in: r)
@@ -707,7 +814,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             drawRight(m.integratedLUFS.isFinite ? String(format: "%.1f LUFS", m.integratedLUFS) : "– LUFS", in: cols.loudness,
                       y: r.minY + 11, attrs: mono)
             let over = m.truePeakDB > 0
-            drawRight(m.truePeakDB.isFinite ? String(format: "%.1f dBTP", m.truePeakDB) : "– dBTP", in: cols.truePeak, y: r.minY + 11,
+            drawRight(SequenceChecks.truePeakText(m.truePeakDB), in: cols.truePeak, y: r.minY + 11,
                       attrs: attrs(Theme.monoDigits(12, weight: over ? .semibold : .regular), over ? Theme.warning : Theme.primaryText))
             let clip = m.clipRuns > 0
             drawRight(m.samplePeakDB.isFinite ? String(format: "%.1f dBFS", m.samplePeakDB) : "", in: cols.truePeak, y: r.minY + 29,
@@ -722,18 +829,18 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
     }
 
-    /// "M P" when the row has a pre-master, "M" without; the version heard is bright.
+    /// "M P C", "M P", "M C" or "M": the versions the row has; the version heard is bright.
     private func drawVersions(_ entry: SequenceEntry, shown: SequenceVersion, at p: NSPoint) {
         let font = NSFont.systemFont(ofSize: 9, weight: .bold)
         var x = p.x
-        for v in SequenceVersion.allCases where v == .master || entry.premaster != nil {
-            let text = v == .master ? "M" : "P"
+        for v in SequenceVersion.allCases where v == .master || entry.source(v) != nil {
+            let text = v == .master ? "M" : v == .premaster ? "P" : "C"
             let on = v == shown
             let a = attrs(font, on ? Theme.primaryText : Theme.secondaryText.withAlphaComponent(0.6))
             let s = (text as NSString).size(withAttributes: a)
             let r = NSRect(x: x, y: p.y, width: s.width + 6, height: s.height + 1)
             if on {
-                (v == .premaster ? Theme.accent : NSColor(white: 1, alpha: 0.18)).setFill()
+                (v != .master ? Theme.accent : NSColor(white: 1, alpha: 0.18)).setFill()
                 NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2).fill()
             }
             (text as NSString).draw(at: NSPoint(x: r.minX + 3, y: r.minY), withAttributes: a)
@@ -741,56 +848,94 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
     }
 
-    /// How a row's pre-master stands, for its status line, and the buttons it offers.
+    /// The version whose offset the status line shows: the clean version with the switch on Clean, else the pre-master.
+    private var focusVersion: SequenceVersion { editor.sequenceVersion == .clean ? .clean : .premaster }
+
+    /// How a row's pre-master and clean version stand, for its status line, and the buttons it offers. With the switch
+    /// on a version the row does not play, it first says in orange what it plays instead. Problems of either version
+    /// show; the offset only of the one in focus.
     private func premasterParts(_ entry: SequenceEntry) -> (parts: [(String, NSColor)], actions: [RowAction]) {
-        let doc = editor.document
-        let onPre = editor.sequenceVersion == .premaster
-        var parts: [(String, NSColor)] = []
-        let status = doc.premasterStatus(entry)
-        if onPre, editor.shownVersion(entry) == .master {
-            switch status {
-            case .none: return ([("Plays master: no pre-master", Theme.warning)], [])
-            case .aligning: return ([("Plays master: pre-master not aligned yet", Theme.warning)], [])
-            case .notAligned, .aligned, .check, .closeCall: return ([("Plays master: pre-master not aligned", Theme.warning)], [.align])
-            case .missing: parts.append(("Plays master:", Theme.warning))
-            }
+        var parts: [(String, NSColor)] = [], actions: [RowAction] = []
+        var skip: SequenceVersion?
+        if let fallback = fallbackParts(entry) {
+            parts = fallback.parts
+            actions = fallback.actions
+            if fallback.done { skip = editor.sequenceVersion }
         }
-        switch status {
+        for v in [focusVersion, focusVersion == .clean ? .premaster : .clean] where v != skip && entry.source(v) != nil {
+            let p = versionParts(entry, v)
+            let problem = !p.actions.isEmpty || p.parts.contains { $0.1 != Theme.secondaryText }
+            guard v == focusVersion || problem else { continue }
+            parts += p.parts
+            actions += p.actions
+        }
+        return (parts, actions)
+    }
+
+    /// What the row says when the switch is on a version it does not play: "Plays master: no pre-master", "Plays
+    /// pre-master: no clean", …. `done`: the status of the version asked for needs nothing more.
+    private func fallbackParts(_ entry: SequenceEntry) -> (parts: [(String, NSColor)], actions: [RowAction], done: Bool)? {
+        let position = editor.sequenceVersion, shown = editor.shownVersion(entry)
+        guard position != .master, shown != position else { return nil }
+        let plays = "Plays \(shown.word):"
+        let what = position == .clean ? "clean" : "pre-master"
+        let neither = position == .clean && shown == .master
+            ? (entry.premaster == nil ? " or pre-master" : ", pre-master not aligned") : ""
+        switch editor.document.premasterStatus(entry, position) {
+        case .none: return ([("\(plays) no \(what)\(neither)", Theme.warning)], [], true)
+        case .aligning: return ([("\(plays) \(what) not aligned yet", Theme.warning)], [], true)
+        case .notAligned, .aligned, .check, .closeCall:
+            return ([("\(plays) \(what) not aligned", Theme.warning)], [.align(position)], true)
+        case .missing: return ([(plays, Theme.warning)], [], false)
+        }
+    }
+
+    /// The status of one version: the pre-master's words as before, the clean version's named.
+    private func versionParts(_ entry: SequenceEntry, _ version: SequenceVersion) -> (parts: [(String, NSColor)], actions: [RowAction]) {
+        let doc = editor.document
+        let pre = version == .premaster
+        let name = version.word
+        func offsetText(_ offset: Double, _ byHand: Bool) -> String {
+            String(format: "%@ %+.3f s", name, offset) + (byHand ? " (set by hand)" : "")
+        }
+        var parts: [(String, NSColor)] = []
+        switch doc.premasterStatus(entry, version) {
         case .none:
             break
         case .missing:
-            parts.append(("Pre-master missing", Theme.red))
-            return (parts, [.locate(.premaster)])
+            parts.append(("\(version.title) missing", Theme.red))
+            return (parts, [.locate(version)])
         case .aligning:
-            parts.append(("Aligning pre-master…", Theme.secondaryText))
+            parts.append(("Aligning \(name)…", Theme.secondaryText))
         case .notAligned:
-            parts.append(("Not aligned", Theme.warning))
-            return (parts, [.align])
+            parts.append((pre ? "Not aligned" : "Clean not aligned", Theme.warning))
+            return (parts, [.align(version)])
         case .check:
-            parts.append(("File changed, check alignment", Theme.warning))
-            return (parts, [.confirm, .align])
+            parts.append((pre ? "File changed, check alignment" : "Clean file changed, check alignment", Theme.warning))
+            return (parts, [.confirm(version), .align(version)])
         case let .closeCall(offset, other):
-            parts.append(("Check alignment: two positions fit almost equally", Theme.warning))
+            parts.append((pre ? "Check alignment: two positions fit almost equally" : "Check clean alignment: two positions fit almost equally",
+                          Theme.warning))
             parts.append((String(format: "%+.3f s (plays) or %+.3f s", offset, other), Theme.warning))
-            return (parts, [.confirm, .align])
+            return (parts, [.confirm(version), .align(version)])
         case let .aligned(offset, byHand):
-            if case let .changed(now) = doc.premasterFileStates[entry.id] {
-                parts.append(("Pre-master changed, now \(SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1)))", Theme.warning))
+            if case let .changed(now) = doc.fileState(entry, version) {
+                parts.append(("\(version.title) changed, now \(SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1)))", Theme.warning))
             }
-            switch doc.premasterDifference(entry) {
+            switch doc.premasterDifference(entry, version) {
             case let .differs(d)? where !d.confirmed:
-                return (parts + [(d.warning, Theme.warning)], [.goToDifference, .confirmDifference])
+                return (parts + [(pre ? d.warning : "clean " + d.warning, Theme.warning)], [.goToDifference(version), .confirmDifference(version)])
             case let .differs(d)?:
-                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+                parts.append((offsetText(offset, byHand), Theme.secondaryText))
                 parts.append(("difference \(d.place), confirmed", Theme.secondaryText))
-                return (parts, [.goToDifference])
+                return (parts, [.goToDifference(version)])
             case .checking?:
-                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+                parts.append((offsetText(offset, byHand), Theme.secondaryText))
                 parts.append(("checking against the master…", Theme.secondaryText))
             case .failed?:
-                parts.append(("Could not check against the master", Theme.warning))
+                parts.append((pre ? "Could not check against the master" : "Could not check the clean against the master", Theme.warning))
             case .clean?, nil:
-                parts.append((String(format: "pre-master %+.3f s", offset) + (byHand ? " (set by hand)" : ""), Theme.secondaryText))
+                parts.append((offsetText(offset, byHand), Theme.secondaryText))
             }
         }
         return (parts, [])
@@ -802,6 +947,8 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)
         var parts: [(String, NSColor)] = []
         var actions: [RowAction] = []
+        // Said once, after a Replace File, so first: the rest of the line may be cut.
+        if editor.document.titleKept.contains(entry.id) { parts.append(("Title kept: entered by hand", Theme.secondaryText)) }
         switch state {
         case .missing:
             parts.append(("File missing", Theme.red))
@@ -851,10 +998,14 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         (text as NSString).draw(at: NSPoint(x: col.upperBound - size.width, y: y), withAttributes: attrs)
     }
 
-    /// The export name under a track's title, with the title as typed while it is being edited.
+    /// The export name under a track's title, with the title as typed while it is being edited (a cleared title
+    /// as the file's, which is what it becomes).
     func exportName(for id: UUID) -> String? {
         guard let row = rows.first(where: { $0.itemID == id }), var entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return nil }
-        if editing == .title(id), let liveTitle { entry.title = liveTitle }
+        if editing == .title(id), let liveTitle {
+            let typed = liveTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry.title = typed.isEmpty ? SequenceEntry.title(for: entry.file) : liveTitle
+        }
         return exportName(entry, number: row.number)
     }
 
@@ -871,12 +1022,12 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     /// The sequence's playback frames are the master's; a pre-master's waveform is read `offset` later in its own file,
     /// so the same musical moment sits at the same x in both.
     private func shift(_ entry: SequenceEntry, _ version: SequenceVersion) -> Int64 {
-        guard version == .premaster, let offset = entry.premaster?.offset else { return 0 }
+        guard let offset = entry.source(version)?.offset else { return 0 }
         return Int64((offset * editor.sequenceTimeline.rate).rounded())
     }
 
     private func waveFile(_ entry: SequenceEntry, _ version: SequenceVersion) -> SequenceFile? {
-        version == .premaster ? editor.document.take(entry, .premaster)?.file : editor.document.currentFile(entry)
+        version == .master ? editor.document.currentFile(entry) : editor.document.take(entry, version)?.file
     }
 
     private func drawWave(_ row: Row, entry: SequenceEntry, version: SequenceVersion, wave: NSRect, playing: Bool, missing: Bool,
@@ -899,15 +1050,15 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         let a = x(slot.sourceIn, window: w, in: wave)
         let b = x(slot.sourceIn + slot.length, window: w, in: wave)
         let zoomed = editor.sequenceZoom?.entryID == row.itemID
-        let other: SequenceVersion = version == .master ? .premaster : .master
-        if zoomed, let otherFile = waveFile(entry, other), entry.premaster?.offset != nil,
+        let other: SequenceVersion = version != .master ? .master : editor.sequenceVersion == .clean && entry.clean != nil ? .clean : .premaster
+        if zoomed, let otherFile = waveFile(entry, other), entry.source(version == .master ? other : version)?.offset != nil,
            let outline = waveform(row, file: otherFile, version: other, outline: true, size: wave.size,
                                   window: (w.lowerBound + shift(entry, other))...(w.upperBound + shift(entry, other))) {
             ctx.saveGState()
             ctx.clip(to: wave)
             ctx.translateBy(x: wave.minX, y: wave.minY)
             ctx.addPath(outline)
-            ctx.setStrokeColor((other == .premaster ? Theme.accent : NSColor.white).withAlphaComponent(0.7).cgColor)
+            ctx.setStrokeColor((other != .master ? Theme.accent : NSColor.white).withAlphaComponent(0.7).cgColor)
             ctx.setLineWidth(1)
             ctx.strokePath()
             ctx.restoreGState()
@@ -926,7 +1077,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             ctx.clip(to: NSRect(x: a, y: wave.minY, width: max(0, b - a), height: wave.height).intersection(wave))
             ctx.translateBy(x: wave.minX, y: wave.minY)
             ctx.addPath(path)
-            let tint = version == .premaster ? Theme.accent.blended(withFraction: 0.45, of: .white) ?? Theme.accent
+            let tint = version != .master ? Theme.accent.blended(withFraction: 0.45, of: .white) ?? Theme.accent
                 : NSColor(white: 1, alpha: 0.55)
             ctx.setFillColor((playing ? Theme.accent : tint).cgColor)
             ctx.fillPath()
@@ -982,8 +1133,11 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
 
         // The status line under the title is too narrow for a close call's two offsets.
-        if case let .closeCall(offset, other) = doc.premasterStatus(entry) {
-            let label = String(format: "Check alignment: two positions fit almost equally · %+.3f s (plays) or %+.3f s", offset, other)
+        if let v = [focusVersion, focusVersion == .clean ? .premaster : .clean].first(where: {
+            if case .closeCall = doc.premasterStatus(entry, $0) { return true } else { return false }
+        }), case let .closeCall(offset, other) = doc.premasterStatus(entry, v) {
+            let label = String(format: "Check %@alignment: two positions fit almost equally · %+.3f s (plays) or %+.3f s",
+                               v == .clean ? "clean " : "", offset, other)
             let la = attrs(.systemFont(ofSize: 10, weight: .semibold), NSColor.black, truncate: true)
             let s = (label as NSString).size(withAttributes: la)
             let r = NSRect(x: wave.minX + 6, y: wave.minY + 3, width: min(s.width + 8, wave.width - 12), height: s.height + 2)
@@ -1281,16 +1435,28 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
         if let entry = row.entry {
             add("Edit Title", #selector(menuEditTitle(_:)))
+            if !editor.rowsToRetitle(editor.sequenceSelection).isEmpty {
+                add("Use File Name as Title", #selector(menuUseFileName(_:)))
+            }
             add("Edit Gap", #selector(menuEditGap(_:)))
             menu.addItem(.separator())
             add(editor.document.isMissing(entry) ? "Locate Master…" : "Replace Master…", #selector(menuLocate(_:)))
-            if entry.premaster == nil {
-                add("Set Pre-master…", #selector(menuLocatePremaster(_:)))
-            } else {
-                add(editor.document.isPremasterMissing(entry) ? "Locate Pre-master…" : "Replace Pre-master…", #selector(menuLocatePremaster(_:)))
-                if !editor.document.isPremasterMissing(entry) { add("Align Pre-master…", #selector(menuAlign(_:))) }
-                if editor.document.needsCheck(entry) { add("Confirm Alignment", #selector(menuConfirm(_:))) }
-                add("Remove Pre-master", #selector(menuRemovePremaster(_:)))
+            for v in SequenceVersion.aligned {
+                func addFor(_ title: String, _ action: Selector) {
+                    menu.addItem(withTitle: title, action: action, keyEquivalent: "").representedObject = RowVersion(id: entry.id, version: v)
+                    menu.items.last?.target = self
+                }
+                if entry.source(v) == nil {
+                    addFor("Set \(v.title)…", #selector(menuLocatePremaster(_:)))
+                } else {
+                    let missing = editor.document.isMissing(entry, v)
+                    addFor(missing ? "Locate \(v.title)…" : "Replace \(v.title)…", #selector(menuLocatePremaster(_:)))
+                    if !missing { addFor("Align \(v.title)…", #selector(menuAlign(_:))) }
+                    if editor.document.needsCheck(entry, v) {
+                        addFor(v == .clean ? "Confirm Clean Alignment" : "Confirm Alignment", #selector(menuConfirm(_:)))
+                    }
+                    addFor("Remove \(v.title)", #selector(menuRemovePremaster(_:)))
+                }
             }
             add("Show in Finder", #selector(menuShowInFinder(_:)))
             menu.addItem(.separator())
@@ -1306,12 +1472,22 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     }
 
     @objc private func menuEditTitle(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { beginEditing(.title($0)) } }
+    @objc private func menuUseFileName(_ sender: NSMenuItem) { editor.useFileNameAsTitle(editor.sequenceSelection) }
     @objc private func menuEditGap(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { beginEditing(.gap($0)) } }
     @objc private func menuLocate(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { onLocate($0, .master) } }
-    @objc private func menuLocatePremaster(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { onLocate($0, .premaster) } }
-    @objc private func menuRemovePremaster(_ sender: NSMenuItem) { editor.removeSelectedPremasters() }
-    @objc private func menuAlign(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { onRowAction($0, .align) } }
-    @objc private func menuConfirm(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { onRowAction($0, .confirm) } }
+    /// A row and one of its versions, on a context menu item.
+    final class RowVersion: NSObject {
+        let id: UUID
+        let version: SequenceVersion
+        init(id: UUID, version: SequenceVersion) { self.id = id; self.version = version }
+    }
+
+    @objc private func menuLocatePremaster(_ sender: NSMenuItem) { (sender.representedObject as? RowVersion).map { onLocate($0.id, $0.version) } }
+    @objc private func menuRemovePremaster(_ sender: NSMenuItem) {
+        (sender.representedObject as? RowVersion).map { editor.removeSelectedPremasters($0.version) }
+    }
+    @objc private func menuAlign(_ sender: NSMenuItem) { (sender.representedObject as? RowVersion).map { onRowAction($0.id, .align($0.version)) } }
+    @objc private func menuConfirm(_ sender: NSMenuItem) { (sender.representedObject as? RowVersion).map { onRowAction($0.id, .confirm($0.version)) } }
     @objc private func menuSideBreak(_ sender: NSMenuItem) { editor.toggleSideBreak() }
     @objc private func menuRemove(_ sender: NSMenuItem) { editor.removeSelectedSequenceRows() }
     @objc private func menuShowInFinder(_ sender: NSMenuItem) {
