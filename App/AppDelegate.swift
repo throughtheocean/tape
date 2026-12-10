@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func closeForQuit() -> [String] {
         for c in controllers {
             c.editor.playback.shutdown()
+            c.editor.saveView()
             c.tapeDocument.flushSaves()
         }
         let empty = controllers.filter { $0.tapeDocument.isUntitled && $0.tapeDocument.isEmpty }
@@ -203,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func reopen(_ controller: MainWindowController, closed: () throws -> Void = {}) throws -> MainWindowController {
         let url = controller.tapeDocument.package.url
         controller.editor.playback.shutdown()
+        controller.editor.saveView()
         controller.tapeDocument.saveNow()
         controller.tapeDocument.flushSaves()
         controller.tapeDocument.releaseLock()

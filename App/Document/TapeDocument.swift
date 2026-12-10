@@ -214,7 +214,7 @@ final class TapeDocument: ObservableObject {
         }
         guard !files.isEmpty else { return OwnAudio() }
         var sources = project.sources, played = Set(project.regions.map(\.sourceId))
-        for f in project.sequence?.entries.flatMap({ e in [e.file] + SequenceVersion.aligned.compactMap { e.source($0)?.file } }) ?? [] {
+        for f in project.allSequenceFiles {
             guard let inside = f.inPackage else { continue }
             let ref = SourceRef(name: f.fileName, location: .package(fileName: "../" + inside), sampleRate: f.sampleRate,
                                 channelCount: f.channelCount, frameCount: f.frameCount, origin: f.origin)
@@ -289,7 +289,22 @@ final class TapeDocument: ObservableObject {
         var next = project
         EditOperations.edit(&next, change)
         guard next != project else { return }
-        replaceProject(next, actionName: name)
+        replaceProject(next, actionName: name, shows: .of(project, next))
+    }
+
+    /// Which sequence undoing and redoing a step show.
+    enum UndoShows {
+        /// The one shown then: a step that changed only files or alignments.
+        case shown
+        /// The sequence whose rows the step changed.
+        case sequence(UUID)
+        /// As each side of the step had it: New, Duplicate, Rename and Delete.
+        case asStored
+
+        static func of(_ old: Project, _ new: Project) -> UndoShows {
+            guard new.changesSequence(from: old) else { return .shown }
+            return old.sequences == new.sequences && old.activeSequenceID == new.activeSequenceID ? .sequence(old.activeSequenceID) : .asStored
+        }
     }
 
     // MARK: Gestures
@@ -320,20 +335,27 @@ final class TapeDocument: ObservableObject {
         let final = project
         guard final != base else { return }
         project = base
-        replaceProject(final, actionName: name)
+        replaceProject(final, actionName: name, shows: .of(base, final))
     }
 
     /// Rows whose title Replace File left as entered by hand, for "Title kept: entered by hand" in their status line
     /// until the next edit (or undo).
     @Published var titleKept: Set<UUID> = []
 
-    private func replaceProject(_ next: Project, actionName: String) {
+    private func replaceProject(_ next: Project, actionName: String, shows: UndoShows) {
         titleKept = []
-        let previous = project
+        var next = next, previous = project
+        switch shows {
+        case .shown: next.showSequence(project.activeSequenceID)
+        case let .sequence(id):
+            next.showSequence(id)
+            previous.showSequence(id)
+        case .asStored: break
+        }
         project = next
         earlierSources.formUnion(next.sources)
         undoManager.registerUndo(withTarget: self) { doc in
-            MainActor.assumeIsolated { doc.replaceProject(previous, actionName: actionName) }
+            MainActor.assumeIsolated { doc.replaceProject(previous, actionName: actionName, shows: shows) }
         }
         undoManager.setActionName(actionName)
         // A source located elsewhere (or back, by undo) is read again from where it is now.
@@ -347,7 +369,7 @@ final class TapeDocument: ObservableObject {
     }
 
     private static func sequenceFiles(_ p: Project) -> [String] {
-        p.sequence?.entries.flatMap { [$0.file.path, $0.premaster?.file.path ?? "", $0.clean?.file.path ?? ""] } ?? []
+        p.allSequenceFiles.map(\.path)
     }
 
     private func changed() {
@@ -750,6 +772,30 @@ final class TapeDocument: ObservableObject {
             SequenceOperations.insert(&s, entries, at: index)
         }
         return ids
+    }
+
+    // MARK: Sequences
+
+    /// Shows another sequence. Not an undo step; saved as the shown one.
+    func showSequence(_ id: UUID) {
+        updateFactsSilently { $0.showSequence(id) }
+    }
+
+    /// New Sequence or Duplicate Sequence, one undo step. `activeName`: the shown one's name, when it is the second.
+    func addSequence(duplicate: Bool, named name: String, renamingActive activeName: String?) {
+        apply(duplicate ? "Duplicate Sequence" : "New Sequence") { p in
+            if duplicate { p.duplicateSequence(named: name, renamingActive: activeName) } else {
+                p.newSequence(named: name, renamingActive: activeName)
+            }
+        }
+    }
+
+    func renameSequence(_ id: UUID, to name: String) {
+        apply("Rename Sequence") { $0.renameSequence(id, to: name) }
+    }
+
+    func deleteSequence(_ id: UUID) {
+        apply("Delete Sequence") { $0.deleteSequence(id) }
     }
 
     /// A change of files or alignments that is not an edit and is not undone: a moved file found again, a changed
@@ -1183,6 +1229,72 @@ final class TapeDocument: ObservableObject {
     func confirmDifference(_ id: UUID, _ version: SequenceVersion = .premaster) {
         guard let e = sequence.entry(id), case .differs(let d)? = premasterDifference(e, version), !d.confirmed else { return }
         apply("Confirm Difference") { p in p.updateAlignment(row: id, version) { $0.difference?.confirmed = true } }
+    }
+
+    /// The pre-master and the clean differ from the master over the same spans (each end within half a second): one
+    /// finding, and perhaps the master is the odd one.
+    func sharedDifference(_ e: SequenceEntry) -> (premaster: PremasterDifference, clean: PremasterDifference)? {
+        guard case let .differs(p)? = premasterDifference(e, .premaster), case let .differs(c)? = premasterDifference(e, .clean),
+              p.spans.count == c.spans.count, p.toEnd == c.toEnd,
+              zip(p.spans, c.spans).allSatisfy({ abs($0.start - $1.start) <= 0.5 && abs($0.end - $1.end) <= 0.5 }) else { return nil }
+        return (p, c)
+    }
+
+    /// Confirm on a shared finding: both versions in one undo step.
+    func confirmDifferences(_ id: UUID, _ versions: [SequenceVersion]) {
+        guard let e = sequence.entry(id) else { return }
+        let open = versions.filter { if case let .differs(d)? = premasterDifference(e, $0) { return !d.confirmed } else { return false } }
+        guard !open.isEmpty else { return }
+        apply(open.count > 1 ? "Confirm Differences" : "Confirm Difference") { p in
+            for v in open { p.updateAlignment(row: id, v) { $0.difference?.confirmed = true } }
+        }
+    }
+
+    // MARK: What a difference looks like
+
+    /// What each differing span looks like, by pair, offset and span; read on demand, not kept.
+    @Published private(set) var explanations: [String: DifferenceExplanation] = [:]
+    private var explaining: Set<String> = []
+    private var explainFailures: Set<String> = []
+
+    /// Span `span` of the row's `version` difference explained; nil while it is read (started here) or when the row
+    /// has no such difference.
+    func explanation(_ e: SequenceEntry, _ version: SequenceVersion, span index: Int) -> DifferenceExplanation? {
+        guard case let .differs(d)? = premasterDifference(e, version), d.spans.indices.contains(index),
+              let versions = alignmentVersions(e, version), let file = currentFile(e, version) else { return nil }
+        let span = d.spans[index]
+        let key = "\(versions) \(d.offset) \(span.start) \(span.end)"
+        if let x = explanations[key] { return x }
+        guard !explaining.contains(key), !explainFailures.contains(key) else { return nil }
+        explaining.insert(key)
+        let masterURL = currentFile(e).resolvedURL(), url = file.resolvedURL()
+        let spans = d.spans.map { $0.start...$0.end }, toEnd = d.toEnd && index == d.spans.count - 1
+        let offset = d.offset, word = version.word
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result { () -> DifferenceExplanation in
+                let m = try PremasterAlignment.envelope(masterURL), p = try PremasterAlignment.envelope(url)
+                return DifferenceExplanation.explain(m, p, offset: offset, span: span.start...span.end, spans: spans, toEnd: toEnd, version: word)
+            }
+            await self?.finishExplanation(key, result)
+        }
+        return nil
+    }
+
+    func isExplaining(_ e: SequenceEntry, _ version: SequenceVersion, span index: Int) -> Bool {
+        guard case let .differs(d)? = premasterDifference(e, version), d.spans.indices.contains(index),
+              let versions = alignmentVersions(e, version) else { return false }
+        return explaining.contains("\(versions) \(d.offset) \(d.spans[index].start) \(d.spans[index].end)")
+    }
+
+    private func finishExplanation(_ key: String, _ result: Result<DifferenceExplanation, Error>) {
+        explaining.remove(key)
+        switch result {
+        case let .success(x): explanations[key] = x
+        case let .failure(error):
+            NSLog("Tape: explaining a difference failed: \(error)")
+            explainFailures.insert(key)
+        }
+        revision += 1
     }
 
     // MARK: Sequence measurements

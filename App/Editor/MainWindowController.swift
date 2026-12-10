@@ -90,9 +90,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
         let titlebar: CGFloat = 28
         let transportHeight = transport.heightAnchor.constraint(equalToConstant: Self.transportHeight)
-        editor.$sequenceMode.removeDuplicates().sink { on in
+        editor.$sequenceMode.removeDuplicates().sink { [weak self] on in
             transportHeight.constant = on ? Self.sequenceTransportHeight : Self.transportHeight
+            DispatchQueue.main.async { self?.updateTitle() }
         }.store(in: &subscriptions)
+        editor.sequenceShown = { [weak self] in self?.updateTitle() }
         let width = min(max(CGFloat(AppSettings.shared.inspectorWidth), Self.inspectorWidths.lowerBound),
                         Self.inspectorWidths.upperBound)
         let visible = AppSettings.shared.inspectorVisible
@@ -217,7 +219,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func updateTitle() {
-        window?.title = tapeDocument.displayName + (tapeDocument.newer != nil ? " (not saved: newer document)" : "")
+        window?.title = tapeDocument.displayName + sequenceTitleSuffix
+            + (tapeDocument.newer != nil ? " (not saved: newer document)" : "")
         window?.representedURL = tapeDocument.isUntitled ? nil : tapeDocument.package.url
     }
 
@@ -469,7 +472,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         RecordController.shared.editorClosing(editor)
         progressSheet?.flag.cancel()
         editor.playback.shutdown()
-        if !trashedOnClose { tapeDocument.flushSaves() }
+        if !trashedOnClose {
+            editor.saveView()
+            tapeDocument.flushSaves()
+        }
         if !trashedOnClose, tapeDocument.isUntitled, tapeDocument.isEmpty || discardOnClose { tapeDocument.deletePackage() }
         tapeDocument.releaseLock()
         onClose?(self)
@@ -637,6 +643,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         editor.selectAll()
     }
     @objc func deselectAll(_ sender: Any?) {
+        // Escape: the difference view closes first.
+        if editor.sequenceMode, editor.differencePanel != nil { return editor.differencePanel = nil }
         if editor.sequenceMode { return editor.deselectSequenceRows() }
         editor.deselectAll()
     }
@@ -751,6 +759,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var alignSession: AlignSession?
     var pairingSheet: NSWindow?
     var pairingSession: PairingSession?
+    var namingSheet: NSWindow?
+    var naming: SequenceNaming?
+    /// Return (true) or Cancel on the naming sheet, for the self-test.
+    var namingDone: ((Bool) -> Void)?
     private var premasterSheet: NSWindow?
     private(set) var premasterSession: PremasterSession?
     private(set) var lastPremasterFolder: URL?
@@ -1044,7 +1056,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         #selector(setSequencePremaster(_:)), #selector(removeSequencePremaster(_:)), #selector(addSequencePremasters(_:)),
         #selector(alignSequencePremaster(_:)), #selector(confirmSequenceAlignment(_:)), #selector(setSequenceClean(_:)),
         #selector(removeSequenceClean(_:)), #selector(alignSequenceClean(_:)), #selector(playSequenceVersion(_:)),
-        #selector(useFileNameAsTitle(_:)),
+        #selector(useFileNameAsTitle(_:)), #selector(newSequence(_:)), #selector(duplicateSequence(_:)),
+        #selector(renameSequence(_:)), #selector(deleteSequence(_:)), #selector(showSequenceItem(_:)),
     ]
     /// Region edits that act on tracks in the Sequence view.
     private static let sequenceEdits: Set<Selector> = [
@@ -1208,7 +1221,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.title = editor.sequenceSelection.count > 1 ? "Remove Tracks" : "Remove Track"
             return !editor.sequenceSelection.isEmpty
         case #selector(deselectAll(_:)):
-            return window?.attachedSheet == nil && !(window?.firstResponder is NSText) && !editor.sequenceSelection.isEmpty
+            return window?.attachedSheet == nil && !(window?.firstResponder is NSText)
+                && (!editor.sequenceSelection.isEmpty || editor.differencePanel != nil)
         case #selector(hearCompareVersion(_:)), #selector(playSequenceVersion(_:)):
             guard SequenceVersion.allCases.indices.contains(item.tag) else { return false }
             let version = SequenceVersion.allCases[item.tag]
@@ -1247,6 +1261,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let zoom = editor.sequenceZoom
             item.state = zoom != nil && zoom?.atEnd == atEnd && zoom?.entryID == editor.singleSelectedEntry?.id ? .on : .off
             return !editingText && editor.singleSelectedEntry.map { !tapeDocument.isMissing($0) } == true
+        case #selector(newSequence(_:)), #selector(duplicateSequence(_:)):
+            return window?.attachedSheet == nil && tapeDocument.project.sequence != nil
+        case #selector(renameSequence(_:)), #selector(deleteSequence(_:)):
+            return window?.attachedSheet == nil && tapeDocument.project.sequences.count > 1
+        case #selector(showSequenceItem(_:)):
+            return window?.attachedSheet == nil
         case #selector(toggleMatchLoudness(_:)):
             item.state = editor.matchLoudness ? .on : .off
             return !editingText && !editor.sequence.entries.isEmpty

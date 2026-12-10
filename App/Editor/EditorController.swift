@@ -196,6 +196,17 @@ final class EditorController: ObservableObject {
     private(set) var sequenceList = EditList.empty
     /// The playhead of the mode not shown: the timeline's while the sequence is shown, else the sequence's.
     private var otherPlayhead: Int64 = 0
+    /// The sequence the list shows, and where every other one was left.
+    private(set) var shownSequence: UUID
+    private var sequenceViews: [UUID: SequenceViewState] = [:]
+    /// The list's scroll, read and set by the Sequence view.
+    var sequenceScroll: (get: () -> Double, set: (Double) -> Void)?
+    /// The TRACK column's width as dragged; nil for its default. Per project, saved with the view.
+    @Published var sequenceTitleWidth: Double? {
+        didSet { if oldValue != sequenceTitleWidth { needsDisplay?() } }
+    }
+    /// The saved scroll of the shown sequence, set once the list is taller than its view.
+    var pendingSequenceScroll: Double?
     /// The row a Shift click or Shift arrow extends from, and the row the arrows move from.
     var sequenceAnchor: UUID?
     var sequenceCursor: UUID?
@@ -206,6 +217,16 @@ final class EditorController: ObservableObject {
         var atEnd: Bool
     }
     @Published var sequenceZoom: SequenceZoom?
+    /// The difference view open under a row: one span of one version's difference, or of the pre-master's and the
+    /// clean's together when they differ alike. One at a time; not saved.
+    struct DifferencePanel: Equatable {
+        var entryID: UUID
+        var versions: [SequenceVersion]
+        var span: Int
+    }
+    @Published var differencePanel: DifferencePanel? {
+        didSet { if oldValue != differencePanel { needsDisplay?() } }
+    }
     /// Match Loudness: louder tracks turned down to the quietest one, for listening only.
     @Published var matchLoudness = false {
         didSet {
@@ -315,6 +336,13 @@ final class EditorController: ObservableObject {
         laneHeight = v.laneHeight > 0 ? min(max(v.laneHeight, Self.minLaneHeight), Self.maxLaneHeight) : Self.defaultLaneHeight
         expandSelected = v.expandSelected
         laneScroll = v.laneScroll
+        sequenceTitleWidth = v.sequenceTitleWidth
+        shownSequence = document.project.activeSequenceID
+        sequenceViews = v.sequenceViews
+        if let shown = v.sequenceViews[shownSequence] {
+            sequenceSelection = Set(shown.selection)
+            pendingSequenceScroll = shown.scroll
+        }
 
         document.$revision
             .sink { [weak self] _ in
@@ -342,6 +370,26 @@ final class EditorController: ObservableObject {
     // MARK: Document sync
 
     private func documentChanged() {
+        let shown = document.project.activeSequenceID
+        var arrived: SequenceViewState?
+        if shown != shownSequence {
+            stop()
+            sequenceViews[shownSequence] = shownSequenceView
+            shownSequence = shown
+            arrived = sequenceViews[shown] ?? SequenceViewState()
+            sequenceSelection = Set(arrived!.selection)
+            sequenceAnchor = nil
+            sequenceCursor = nil
+            sequenceZoom = nil
+        }
+        defer {
+            if let arrived {
+                if sequenceMode { setPlayhead(min(arrived.playhead, transportLength), follow: false) } else { otherPlayhead = arrived.playhead }
+                DispatchQueue.main.async { [weak self] in self?.sequenceScroll?.set(arrived.scroll) }
+                sequenceShown?()
+                saveView()
+            }
+        }
         if document.project.track(selectedTrackID) == nil {
             selectedTrackID = document.project.tracks[0].id
             headerFocused = false
@@ -441,8 +489,24 @@ final class EditorController: ObservableObject {
         }
     }
 
+    /// Called after another sequence is shown (the window title names it).
+    var sequenceShown: (() -> Void)?
+
+    /// Where the shown sequence's list is now.
+    private var shownSequenceView: SequenceViewState {
+        SequenceViewState(playhead: sequenceMode ? playhead : otherPlayhead, selection: sequenceSelection.sorted { $0.uuidString < $1.uuidString },
+                          scroll: sequenceScroll?.get() ?? 0)
+    }
+
     func saveView() {
         var v = document.view
+        if document.project.sequences.count > 1 {
+            var views = sequenceViews.filter { id, _ in document.project.sequences.contains { $0.id == id } }
+            views[shownSequence] = shownSequenceView
+            v.sequenceViews = views
+        } else {
+            v.sequenceViews = [:]
+        }
         v.playhead = sequenceMode ? otherPlayhead : playhead
         v.sequencePlayhead = sequenceMode ? playhead : otherPlayhead
         v.sequence = sequenceMode
@@ -458,6 +522,7 @@ final class EditorController: ObservableObject {
         v.laneHeight = laneHeight
         v.expandSelected = expandSelected
         v.laneScroll = laneScroll
+        v.sequenceTitleWidth = sequenceTitleWidth
         guard v != document.view else { return }
         document.view = v
         document.scheduleSave()

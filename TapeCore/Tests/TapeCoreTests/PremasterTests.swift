@@ -195,13 +195,14 @@ final class PremasterTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: pkg.projectURL), withNew, "nothing dropped")
 
         // A newer format number: the same.
-        json["version"] = 5
-        let five = try JSONSerialization.data(withJSONObject: json)
-        try five.write(to: pkg.projectURL)
-        XCTAssertEqual(try pkg.open().newer?.version, 5)
-        XCTAssertTrue(try pkg.open().newer!.message.contains("newer Tape (format 5"))
+        let next = ProjectFile.latestVersion + 1
+        json["version"] = next
+        let newer = try JSONSerialization.data(withJSONObject: json)
+        try newer.write(to: pkg.projectURL)
+        XCTAssertEqual(try pkg.open().newer?.version, next)
+        XCTAssertTrue(try pkg.open().newer!.message.contains("newer Tape (format \(next)"))
         XCTAssertThrowsError(try pkg.save(opened.file))
-        XCTAssertEqual(try Data(contentsOf: pkg.projectURL), five)
+        XCTAssertEqual(try Data(contentsOf: pkg.projectURL), newer)
     }
 
     /// `TAPE_SCAN=1`: every document listed in /tmp/tape-docs.txt (one package path per line) is read, never written,

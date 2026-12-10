@@ -628,15 +628,45 @@ extension PremasterPlan {
         return out == n ? note : out
     }
 
+    /// The limited check of one group, for the sheet: its warning, or that it waits for tracks still being measured.
+    public enum LimitedCheck: Equatable, Sendable {
+        case warning(String)
+        case waiting(Int, String)
+
+        public var text: String {
+            switch self {
+            case let .warning(text): return text
+            case let .waiting(n, what): return "Limited check: waiting for \(n) \(n == 1 ? String(what.dropLast()) : what)"
+            }
+        }
+    }
+
     /// In the sheet, warn only: more than half of a group's tracks with the same true peak within 0.1 dB look
     /// limited. Runs on the files written as pre-masters and, as their own group, on the clean files; never on
-    /// reference masters. No check below four tracks; tracks not measured yet count as not at that peak.
+    /// reference masters. No check below four tracks. A group with tracks not measured yet waits for them instead
+    /// of giving a result.
+    public var limitedChecks: [LimitedCheck] {
+        [Self.limitedCheck(tracks, what: "tracks"), Self.limitedCheck(cleans, what: "clean versions")].compactMap { $0 }
+    }
+
+    /// The warnings of the groups measured in full.
     public var limitedWarnings: [String] {
-        [Self.limitedWarning(tracks, what: "tracks"), Self.limitedWarning(cleans, what: "clean versions")].compactMap { $0 }
+        limitedChecks.compactMap { if case let .warning(text) = $0 { return text } else { return nil } }
+    }
+
+    /// Tracks the check still waits for, in all groups.
+    public var limitedWaiting: Int {
+        limitedChecks.reduce(0) { if case let .waiting(n, _) = $1 { return $0 + n } else { return $0 } }
+    }
+
+    static func limitedCheck(_ group: [PremasterTrack], what: String) -> LimitedCheck? {
+        guard group.count >= 4 else { return nil }
+        let unmeasured = group.filter { $0.measurement == nil }.count
+        if unmeasured > 0 { return .waiting(unmeasured, what) }
+        return limitedWarning(group, what: what).map { .warning($0) }
     }
 
     static func limitedWarning(_ group: [PremasterTrack], what: String) -> String? {
-        guard group.count >= 4 else { return nil }
         let peaks = group.compactMap(\.measurement?.truePeakDB).filter(\.isFinite).sorted()
         var best = 0..<0, start = 0
         for end in peaks.indices {

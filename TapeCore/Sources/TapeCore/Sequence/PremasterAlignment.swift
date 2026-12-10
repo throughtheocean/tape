@@ -123,6 +123,9 @@ public enum PremasterAlignment {
         public let values: [Float]
         /// `values.count` × `bandCount`, hop after hop. Empty when not read from a file.
         public let bands: [Float]
+        /// Per hop the mean the `bands` are taken from (dB): band `k` of hop `i` is `bands[i * bandCount + k] +
+        /// bandMeans[i]` in absolute terms. Empty when not read from a file.
+        public let bandMeans: [Float]
         /// The 95th percentile of `values`: the file's loud level.
         let loud: Float
         /// `bands` as the match compares them (`PremasterAlignment.shape`).
@@ -131,12 +134,13 @@ public enum PremasterAlignment {
         let shapeEnergy: [Double]
         public var seconds: Double { Double(frameCount) / max(sampleRate, 1) }
 
-        public init(url: URL, sampleRate: Double, frameCount: Int64, values: [Float], bands: [Float] = []) {
+        public init(url: URL, sampleRate: Double, frameCount: Int64, values: [Float], bands: [Float] = [], bandMeans: [Float] = []) {
             self.url = url
             self.sampleRate = sampleRate
             self.frameCount = frameCount
             self.values = values
             self.bands = bands
+            self.bandMeans = bandMeans
             loud = PremasterAlignment.loudLevel(values)
             shape = PremasterAlignment.shape(values: values, bands: bands, loud: loud)
             let b = PremasterAlignment.bandCount
@@ -219,7 +223,9 @@ public enum PremasterAlignment {
         let top = values.max() ?? 0
         let floor = top - 60
         for i in values.indices where values[i] < floor { values[i] = floor }
-        return Envelope(url: url, sampleRate: rate, frameCount: file.length, values: values, bands: spectra.finish(hops: values.count))
+        let bands = spectra.finish(hops: values.count)
+        return Envelope(url: url, sampleRate: rate, frameCount: file.length, values: values, bands: bands,
+                        bandMeans: Array(spectra.means.prefix(values.count)))
     }
 
     /// Octave band levels of a mono stream, one window per 10 ms hop, centred on the hop. Each hop's levels are in dB
@@ -236,6 +242,8 @@ public enum PremasterAlignment {
         var base: Int64 = 0
         var read: Int64 = 0
         var out: [Float] = []
+        /// Each hop's mean band level, dB, which `out` is taken from.
+        var means: [Float] = []
         var hop = 0
 
         init(rate: Double) {
@@ -317,6 +325,7 @@ public enum PremasterAlignment {
             for k in levels.indices { levels[k] = 10 * log10(levels[k] + floor); mean += levels[k] }
             mean /= Double(levels.count)
             for k in levels.indices { out.append(Float(levels[k] - mean)) }
+            means.append(Float(mean))
             hop += 1
         }
     }

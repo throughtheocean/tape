@@ -262,6 +262,8 @@ final class SelfTest {
             compare(args, controller: c)
         case "sequence":
             try await sequence(args, controller: c)
+        case "sets":
+            sets(args, controller: c)
         case "versions":
             versions(args, controller: c)
         case "header":
@@ -929,6 +931,67 @@ final class SelfTest {
         perform(item, controller: controller)
     }
 
+    /// sets log [label] | naming <a>|<b> | naming ok|cancel | show <name> (through the header pop-up) | select <rows> |
+    /// scroll <y> | rows: several sequences, what the menu, pop-up and window title show, and each one's place.
+    private func sets(_ args: [String], controller c: MainWindowController) {
+        let d = c.tapeDocument, e = c.editor, view = c.timeline.sequenceView
+        let rest = args.dropFirst().joined(separator: " ")
+        switch args.first {
+        case "naming":
+            guard let naming = c.naming else { return write("sets naming: no sheet") }
+            if rest == "ok" || rest == "cancel" {
+                c.namingDone?(rest == "ok")
+                return write("sets naming \(rest): sheet open \(c.window?.attachedSheet != nil)")
+            }
+            if !rest.isEmpty { naming.names = rest.components(separatedBy: "|") }
+            write("sets naming '\(naming.message)': " + zip(naming.labels, naming.names).map { "\($0) '\($1)'" }.joined(separator: ", ")
+                  + ", \(naming.confirmTitle) \(naming.canConfirm ? "on" : "off")")
+        case "show":
+            view.refresh()
+            guard let i = view.sequencePopup.menu?.items.firstIndex(where: { $0.title == rest }) else { return write("sets: no sequence '\(rest)'") }
+            view.sequencePopup.menu?.performActionForItem(at: i)
+            write("sets show '\(rest)': shown '\(d.project.activeSequenceName)'")
+        case "select":
+            let entries = e.sequence.entries
+            e.sequenceSelection = Set(args.dropFirst().compactMap { Int($0) }.compactMap { $0 >= 1 && $0 <= entries.count ? entries[$0 - 1].id : nil })
+            write("sets select \(rest)")
+        case "winsize" where args.count >= 3:
+            c.window?.setContentSize(NSSize(width: Double(args[1]) ?? 1400, height: Double(args[2]) ?? 860))
+            c.window?.contentView?.layoutSubtreeIfNeeded()
+            view.refresh()
+            write("sets winsize \(rest): list visible \(Int(view.list.visibleRect.height)) of \(Int(view.list.frame.height))")
+        case "winsize" where args.count >= 3:
+            c.window?.setContentSize(NSSize(width: Double(args[1]) ?? 1400, height: Double(args[2]) ?? 860))
+            c.window?.contentView?.layoutSubtreeIfNeeded()
+            view.refresh()
+            write("sets winsize \(rest): list visible \(Int(view.list.visibleRect.height)) of \(Int(view.list.frame.height))")
+        case "scroll":
+            e.sequenceScroll?.set(Double(rest) ?? 0)
+            write(String(format: "sets scroll: %.0f (list %.0f, visible %.0f)", e.sequenceScroll?.get() ?? -1, view.list.frame.height,
+                         view.list.visibleRect.height))
+        case "rows":
+            write("sets rows '\(d.project.activeSequenceName)': " + e.sequence.entries.enumerated().map { "\($0 + 1) \($1.title)\($1.premaster == nil ? "" : " +pre")" }.joined(separator: ", ")
+                  + (e.sequence.engineerNote.isEmpty ? "" : "; note '\(e.sequence.engineerNote)'"))
+        default:
+            let p = d.project
+            view.refresh()
+            c.timeline.layoutSubtreeIfNeeded()
+            let menu = NSApp.mainMenu?.items.first { $0.title == "Sequence" }?.submenu
+            if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
+            let listed = menu?.items.prefix { $0.title != "Next Transition" }.map { item -> String in
+                item.isSeparatorItem ? "—" : (item.state == .on ? "✓" : "") + item.title + (c.validateMenuItem(item) ? "" : " (off)")
+            } ?? []
+            let popup = view.sequencePopup.isHidden ? "hidden"
+                : (view.sequencePopup.menu?.items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title } ?? []).joined(separator: ", ")
+            let selected = e.sequence.entries.enumerated().filter { e.sequenceSelection.contains($0.element.id) }.map { "\($0.offset + 1)" }
+            write("sets \(rest): \(p.sequences.count) sequence(s) \(p.sequences.map { "'\($0.name)'" }.joined(separator: " ")), shown '\(p.activeSequenceName)', "
+                  + "\(e.sequence.entries.count) rows; window '\(c.window?.title ?? "")'; menu [\(listed.joined(separator: ", "))]; popup [\(popup)]; "
+                  + String(format: "playhead %.2f s, ", Double(e.playhead) / max(e.sequenceTimeline.rate, 1))
+                  + "selected [\(selected.joined(separator: " "))], scroll \(Int(e.sequenceScroll?.get() ?? -1)), playing \(e.isPlaying); "
+                  + "undo '\(d.undoManager.undoActionName)' redo '\(d.undoManager.redoActionName)'")
+        }
+    }
+
     private func menu(title: String, controller: MainWindowController) {
         guard let item = findItem(NSApp.mainMenu, { $0.title == title }) else {
             write("no menu item \(title)")
@@ -1259,7 +1322,7 @@ final class SelfTest {
         func listRow(_ n: Int) -> SequenceListView.Row? { list.row(item: n) }
         func title(_ n: Int) -> NSPoint? {
             guard let r = listRow(n)?.rect else { return nil }
-            return NSPoint(x: SequenceColumns(width: list.bounds.width).title.lowerBound + 10, y: r.minY + 14)
+            return NSPoint(x: SequenceColumns(width: list.bounds.width, titleWidth: list.editor.sequenceTitleWidth).title.lowerBound + 10, y: r.minY + 14)
         }
         func mouse(_ type: NSEvent.EventType, at p: NSPoint, mods: NSEvent.ModifierFlags = [], clicks: Int = 1) {
             guard let window = c.window else { return }
@@ -1370,7 +1433,7 @@ final class SelfTest {
         case "title" where args.count >= 2:
             // title <row> [words…]: double click the title and type; without words the field is cleared.
             guard let r = row(args[1]), let id = r.itemID else { return write("sequence: no row \(args[1])") }
-            let p = NSPoint(x: list.titleRect(in: r.rect).minX + 12, y: r.rect.minY + 14)
+            let p = NSPoint(x: list.titleRect(in: r.rect).minX + 12, y: list.titleRect(in: r.rect).midY)
             mouse(.leftMouseDown, p, [], 1)
             mouse(.leftMouseUp, p, [], 1)
             mouse(.leftMouseDown, p, [], 2)
@@ -1472,7 +1535,17 @@ final class SelfTest {
             if flags.contains("noclean") { session.options.includeClean = false }
             if flags.contains("editnote") { session.note = "My own words for the engineer." }
             if flags.contains("noteoffered") { session.note = PremasterPlan.offeredNote("", clean: true, reference: true) }
-            for w in session.plan.limitedWarnings { write("  limited: \(w)") }
+            for check in session.plan.limitedChecks { write("  limited: \(check.text)") }
+            if flags.contains("limitedwait") {
+                // The sheet stays open while the rest is measured; its plan follows on its own.
+                let started = Date()
+                while session.plan.limitedWaiting > 0, Date().timeIntervalSince(started) < 120 {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                write(String(format: "  limited after %.1f s:", Date().timeIntervalSince(started))
+                      + (session.plan.limitedChecks.isEmpty ? " no warning" : ""))
+                for check in session.plan.limitedChecks { write("  limited: \(check.text)") }
+            }
             write("  include my masters as reference \(session.options.includeReference ? "on" : "off") "
                   + "(remembered \(PremasterOptions.remembered.includeReference ? "on" : "off")), \(session.plan.references.count) reference masters")
             for w in session.noteWarnings { write("  above Export: \(w)") }
@@ -1730,6 +1803,12 @@ final class SelfTest {
             let editing = view.artistField.currentEditor() != nil ? "artist" : view.albumField.currentEditor() != nil ? "album" : "none"
             write("sequence albumfield \(args.dropFirst().joined(separator: " ")): stored artist '\(e.sequence.artist)' album '\(e.sequence.album)', "
                   + "fields '\(view.artistField.stringValue)' '\(view.albumField.stringValue)', editing \(editing)")
+        case "lines" where args.count >= 2:
+            // sequence lines <row>: the row's two lines as drawn (before cutting to width).
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no track \(args[1])") }
+            let l = c.timeline.sequenceView.list.rowLines(entry, number: r.number)
+            write("sequence lines \(r.number) (switch \(e.sequenceVersion.title)): line 1 '\(l.file)', line 2 '\(l.exportName)'\(l.noVersion ? " (orange)" : "")\(l.byHand ? " ✎" : "")"
+                  + "; title '\(entry.title)', master '\(entry.file.baseName)'")
         case "titlestate" where args.count >= 2:
             // sequence titlestate <row>: the title, whether it follows the file name (the Inspector's line), the
             // list's mark and "Title kept" in the status line.
@@ -2032,6 +2111,167 @@ final class SelfTest {
             c.rowAction(id, .confirmDifference(version))
             let state = e.sequence.entry(id).flatMap { d.premasterDifference($0, version) }.map { "\($0)" } ?? "none"
             write("sequence confirmdiff \(args[1]): \(state); undo '\(d.undoManager.undoActionName)'")
+        case "statuslines" where args.count >= 2:
+            // sequence statuslines <row>: line 2 and each status line as placed (badge, words, lines, buttons with
+            // their tooltips) and the row's height.
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
+            let list = c.timeline.sequenceView.list
+            let l = list.rowLines(entry, number: r.number)
+            write("sequence statuslines \(r.number) (switch \(e.sequenceVersion.title), column \(Int(list.titleColumnWidth)), row \(Int(r.rect.height))): "
+                  + "line 1 '\(l.file)', line 2 '\(l.exportName)'\(l.noVersion ? " (orange)" : "")")
+            let origin = list.statusOrigin(r.rect)
+            for placed in list.placeStatus(list.statusLines(entry), width: list.titleColumnWidth) {
+                let badge = placed.line.badge.map { $0 == .premaster ? "P " : "C " } ?? ""
+                let buttons = placed.buttons.map { b -> String in
+                    let tip = list.view(list, stringForToolTip: 0, point: NSPoint(x: b.rect.midX + origin.x, y: b.rect.midY + origin.y), userData: nil)
+                    return "[\(b.action.title)] (tooltip '\(tip)')"
+                }
+                write("  \(badge)'\(placed.text.string)'\(placed.lines > 1 ? " on \(placed.lines) lines" : "") \(buttons.joined(separator: " "))")
+            }
+        case "bars" where args.count >= 2:
+            // sequence bars <row>: the differing spans marked on the row's waveform, as drawn.
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
+            let list = c.timeline.sequenceView.list
+            let placed = list.placedBars(r, entry)
+            write("sequence bars \(r.number) (switch \(e.sequenceVersion.title)): \(placed.count)")
+            for (i, p) in placed.enumerated() {
+                let b = p.bar
+                write(String(format: "  %d: %@ span %d %.1f–%.1f s, lane %d, %@, x %.0f–%.0f", i, b.versions.map(\.title).joined(separator: "+"), b.span,
+                             b.start, b.end, b.lane, b.confirmed ? "grey (confirmed)" : "orange", p.drawn.minX, p.drawn.maxX)
+                      + "; tooltip '\((list.differenceToolTip(at: NSPoint(x: p.drawn.midX, y: p.drawn.midY)) ?? "none").replacingOccurrences(of: "\n", with: " | "))'")
+            }
+        case "clickbar" where args.count >= 3:
+            // sequence clickbar <row> <i>: a click on the row's i-th bar.
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }), let i = Int(args[2]) else { return write("sequence: no row \(args[1])") }
+            let list = c.timeline.sequenceView.list
+            let placed = list.placedBars(r, entry)
+            guard placed.indices.contains(i), let window = c.window else { return write("sequence clickbar: no bar \(i)") }
+            let p = NSPoint(x: placed[i].drawn.midX, y: placed[i].drawn.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: list.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                if type == .leftMouseDown { list.mouseDown(with: event) } else { list.mouseUp(with: event) }
+            }
+            c.timeline.sequenceView.refresh()
+            let slot = e.sequenceTimeline.slot(entry.id)
+            write("sequence clickbar \(r.number) \(i): panel \(e.differencePanel.map { "\($0.versions.map(\.title).joined(separator: "+")) span \($0.span)" } ?? "closed")"
+                  + String(format: ", playhead %.2f s into the master", slot.map { Double(e.playhead - $0.position + $0.sourceIn) / e.sequenceTimeline.rate } ?? -1))
+        case "panel":
+            // sequence panel [wait]: the difference view as drawn: lanes, the same moment at the same x, per version
+            // the numbers and the guess, and the buttons. `wait` waits for both files to be read first.
+            let list = c.timeline.sequenceView.list
+            guard let panel = e.differencePanel, let r = list.rows.first(where: { $0.itemID == panel.entryID }),
+                  let entry = e.sequence.entry(panel.entryID) else { return write("sequence panel: closed") }
+            if args.count > 1, args[1] == "wait" {
+                for _ in 0..<2400 {
+                    if panel.versions.allSatisfy({ d.explanation(entry, $0, span: panel.span) != nil || !d.isExplaining(entry, $0, span: panel.span) }) { break }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                c.timeline.sequenceView.refresh()
+                list.display()
+            }
+            let rate = e.sequenceTimeline.rate
+            write("sequence panel \(r.number): \(panel.versions.map(\.title).joined(separator: " and ")), span \(panel.span); row \(Int(r.rect.height)) high, "
+                  + "panel \(Int(list.panelRect(r)?.height ?? 0))")
+            for lane in list.panelLanes(r) {
+                let file = lane.version == .master ? d.currentFile(entry) : d.currentFile(entry, lane.version)
+                write(String(format: "  lane %@: %@ (%.0f Hz), %.2f–%.2f s of its file", lane.version.title, file?.fileName ?? "?",
+                             file?.sampleRate ?? 0, Double(lane.window.lowerBound) / rate, Double(lane.window.upperBound) / rate))
+            }
+            for s in list.panelColumnShifts(r) {
+                write("  \(s.version.title) against the master: best fit \(s.shift) column\(abs(s.shift) == 1 ? "" : "s") apart\(s.shift == 0 ? " (the same moment at the same x)" : "")")
+            }
+            for v in panel.versions {
+                guard let x = d.explanation(entry, v, span: panel.span) else { write("  \(v.title): not read yet"); continue }
+                let bands = zip(DifferenceExplanation.bandNames, x.bands).map { "\($0) \($1.map { String(format: "%+.1f", $0) } ?? "–")" }
+                write("  \(v.title): " + bands.joined(separator: ", ") + String(format: ", level %@", x.loudness.map { String(format: "%+.1f", $0) } ?? "–"))
+                write(String(format: "    events %@ inside against %@ in the rest; picture gain %+.1f dB", x.eventsInside.map { String(format: "%.2f", $0) } ?? "–",
+                             x.eventsRest.map { String(format: "%.2f", $0) } ?? "–", x.versionGain))
+                write("    guess \(x.guess.rawValue): '\(x.sentence)'")
+            }
+            write("  buttons: " + list.panelButtons(entry.id).sorted { $0.rect.minX < $1.rect.minX }.map { "[\($0.action.title)]" }.joined(separator: " "))
+        case "checksections" where args.count >= 3:
+            // sequence checksections <row> <premaster|clean>: the check's own 5 s sections around each differing
+            // span: the loudness correlation, the median and the limit, how much each file moves (standard deviation,
+            // dB) and the level difference master less version.
+            guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
+            let v: SequenceVersion = args[2] == "clean" ? .clean : .premaster
+            guard case let .differs(diff)? = d.premasterDifference(entry, v), let file = d.currentFile(entry, v) else { return write("sequence checksections: no difference") }
+            let masterURL = d.currentFile(entry).resolvedURL(), url = file.resolvedURL()
+            let (m, p) = try await Task.detached { (try PremasterAlignment.envelope(masterURL), try PremasterAlignment.envelope(url)) }.value
+            let sections = PremasterAlignment.sections(m, p, offset: diff.offset)
+            let rs = sections.compactMap(\.correlation).sorted()
+            let median = rs.isEmpty ? 0 : rs[rs.count / 2]
+            write(String(format: "sequence checksections %@ %@: %d sections, median r %.2f, limit %.2f", r.number, v.title, sections.count, median,
+                         median * PremasterAlignment.sectionAgreement))
+            let lag = Int((diff.offset / 0.01).rounded())
+            func stats(_ s: PremasterAlignment.Section) -> String {
+                let a = Int(s.start / 0.01), b = min(m.values.count, Int(s.end / 0.01))
+                var mv: [Double] = [], pv: [Double] = []
+                for i in a..<max(a, b) where i + lag >= 0 && i + lag < p.values.count { mv.append(Double(m.values[i])); pv.append(Double(p.values[i + lag])) }
+                func sd(_ x: [Double]) -> Double { let mean = x.reduce(0, +) / Double(max(x.count, 1)); return (x.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(max(x.count, 1))).squareRoot() }
+                let level = zip(mv, pv).map { $0 - $1 }.reduce(0, +) / Double(max(mv.count, 1))
+                return String(format: "master moves %.1f dB, %@ %.1f dB, master less %@ %+.1f dB", sd(mv), v.word, sd(pv), v.word, level)
+            }
+            for span in diff.spans {
+                for s in sections where s.end > span.start - 10.5 && s.start < span.end + 10.5 {
+                    let inside = s.start >= span.start - 1e-6 && s.end <= span.end + 1e-6
+                    write(String(format: "  %@ %5.1f–%5.1f s r %@  %@", inside ? "*" : " ", s.start, s.end,
+                                 s.correlation.map { String(format: "%.2f", $0) } ?? " –  ", stats(s)))
+                }
+            }
+        case "panelbutton" where args.count >= 2:
+            // sequence panelbutton <title words…>: a click on that button of the difference view.
+            let list = c.timeline.sequenceView.list
+            let wanted = args.dropFirst().joined(separator: " ")
+            guard let panel = e.differencePanel, let b = list.panelButtons(panel.entryID).first(where: { $0.action.title == wanted }),
+                  let window = c.window else { return write("sequence panelbutton: no '\(wanted)'") }
+            if case .replace = b.action { return write("sequence panelbutton \(wanted): there (opens the file panel; not clicked)") }
+            let p = NSPoint(x: b.rect.midX, y: b.rect.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: list.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                if type == .leftMouseDown { list.mouseDown(with: event) } else { list.mouseUp(with: event) }
+            }
+            c.timeline.sequenceView.refresh()
+            let entry = e.sequence.entry(panel.entryID)
+            let states = panel.versions.map { v -> String in
+                guard let entry, case let .differs(x)? = d.premasterDifference(entry, v) else { return "\(v.title) none" }
+                return "\(v.title) \(x.confirmed ? "confirmed" : "open")"
+            }
+            write("sequence panelbutton \(wanted): panel \(e.differencePanel == nil ? "closed" : "open"); \(states.joined(separator: ", ")); undo '\(d.undoManager.undoActionName)'")
+        case "column" where args.count >= 2:
+            // sequence column <drag dx|fit|width>: the border between TRACK and WAVEFORM dragged by dx points, or
+            // double-clicked; the width as it is.
+            let view = c.timeline.sequenceView
+            func send(_ type: NSEvent.EventType, _ p: NSPoint, clicks: Int = 1) {
+                guard let window = c.window, let event = NSEvent.mouseEvent(with: type, location: view.convert(p, to: nil), modifierFlags: [],
+                                                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                                            context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) else { return }
+                switch type {
+                case .leftMouseDown: view.mouseDown(with: event)
+                case .leftMouseDragged: view.mouseDragged(with: event)
+                default: view.mouseUp(with: event)
+                }
+            }
+            let border = NSPoint(x: view.titleBorderRect.midX, y: view.titleBorderRect.midY)
+            switch args[1] {
+            case "drag" where args.count >= 3:
+                let dx = CGFloat(Double(args[2]) ?? 0)
+                send(.leftMouseDown, border)
+                send(.leftMouseDragged, NSPoint(x: border.x + dx / 2, y: border.y))
+                send(.leftMouseDragged, NSPoint(x: border.x + dx, y: border.y))
+                send(.leftMouseUp, NSPoint(x: border.x + dx, y: border.y))
+            case "fit":
+                send(.leftMouseDown, border, clicks: 2)
+                send(.leftMouseUp, border, clicks: 2)
+            default:
+                break
+            }
+            view.layoutSubtreeIfNeeded()
+            view.refresh()
+            write("sequence column \(args.dropFirst().joined(separator: " ")): TRACK \(Int(view.list.titleColumnWidth)) of \(Int(view.bounds.width)), "
+                  + "saved \(d.view.sequenceTitleWidth.map { String(Int($0)) } ?? "none"), longest name \(Int(view.list.longestNameWidth()))")
         case "tooltip" where args.count >= 2:
             guard let r = row(args[1]), let entry = r.entry.flatMap({ e.sequence.entry($0.id) }) else { return write("sequence: no row \(args[1])") }
             write("sequence tooltip \(args[1]): " + (c.timeline.sequenceView.list.toolTip(entry) ?? "none").replacingOccurrences(of: "\n", with: " | "))

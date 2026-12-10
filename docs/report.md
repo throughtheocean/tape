@@ -2663,3 +2663,287 @@ Sequence at the default window size (1400 × 860), with the Inspector shown. Row
 ### Version
 
 0.15.2. About shows "Version 0.15.2 (42)".
+
+## Sequence row: the file name first (0.15.3)
+
+Built on 0.15.2. Nothing staged or committed. This replaces any earlier note about showing the file name after the export name.
+
+### What works
+
+- **Line 1**, 13 pt medium as the title was: the file name without extension of the version the switch shows (master, pre-master or clean). A row without that version shows the file it actually plays (on Clean, a row without a clean shows its pre-master). It is not editable, and it changes at once on Replace File, Locate, a rename in the Finder and a switch change.
+- **Line 2**, grey 10 pt as before: the export name, with the ✎ after it for a title entered by hand.
+  - A double-click on either line, or Return on the selected row, opens the title field on line 2. The field holds only the title; the export name comes back on confirm.
+  - Tab still goes to the next row's title, and Paste Titles is unchanged.
+- Both lines are cut in the middle. The column header reads TRACK.
+- The title rule is unchanged: a title never typed follows the file, and so does its export name. "Title kept: entered by hand" after a Replace File stays.
+- **Inspector**: a "File" line, the same name as line 1, now sits above the title field. The Master, Pre-master and Clean sections below still show each file with its extension.
+- Help: the sentences on the row and on titles are rewritten.
+
+### How to check
+
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/sequence-row-lines.txt 300` (`sequence lines <row>` prints both lines as the row draws them, before cutting to width):
+  - Title "Halo" typed, then Replace File with "02 Halo master v4": line 1 is "02 Halo master v4", line 2 is "02-Halo-premaster.wav ✎", and "Title kept: entered by hand" shows.
+  - With the switch on Pre-master, line 1 is "01 Night Drive premaster" and "06 Undertow premaster 44k". On Clean it is "01 Night Drive clean", and row 3, which has no clean, shows "06 Undertow premaster 44k". Back on Master it is "01 Night Drive - Master".
+  - Renamed in the Finder to "… Master v2": line 1 shows it at once, and line 2 follows because its title came from the file.
+  - Editing line 2 to "Undertow" gives line 2 "03-Undertow-premaster.wav ✎". Line 1 and the file stay "06 Undertow - Master".
+- Regressions: `sequence-replace-title` and `sequence-ui-list` give the same results as in 0.15.2. The self-test's title click now lands on line 2.
+- TapeCore is unchanged in this step (its 264 tests as in 0.15.2).
+
+### Calls I made
+
+- A double-click anywhere on the two lines opens the title, not only on line 2, so it is easy to hit.
+- The title field uses 11 pt, a little larger than line 2, to type in.
+
+### Screenshot
+
+Sequence at the default window size (1400 × 860) with the switch on Pre-master. Line 1 shows the pre-master files (`02_Halo_PREMASTER_24b`). Row 2 has a long typed title cut in the middle on line 2, with its ✎, and the Inspector shows "File" above "Title".
+
+![Sequence 0.15.3](/tmp/tape-sequence-0.15.3.png)
+
+The title field open on line 2 (row 3):
+
+![Editing a title](/tmp/tape-sequence-editing.png)
+
+### Version
+
+0.15.3. About shows "Version 0.15.3 (43)".
+
+## Limited check: waiting for measurements (0.15.4)
+
+Built on 0.15.3. Nothing staged or committed.
+
+### What works
+
+- A group with tracks not measured yet no longer counts them as "not at that peak". In place of the result, the sheet says "Limited check: waiting for 5 tracks" (for the cleans, "… 3 clean versions"), in grey with a clock. Each group is checked on its own.
+- While any group waits, the open sheet makes its plan again whenever a measurement comes in, and the waiting line turns into the result: the warning, or nothing.
+- Warn only: it never blocks, and the export can start while the check waits.
+- Help and `docs/datenmodell.md` say so.
+
+### How to check
+
+- `cd TapeCore && swift test`: 265 tests, 12 skipped, 0 failures. The new test covers 7 of 12 measured ("waiting for 5 tracks", no warning yet), then all 12 (the warning), one clean unmeasured ("waiting for 1 clean version"), and a group below four tracks (no check, so no waiting).
+- `python3 scripts/selftest/make-limited-album.py` (six pre-masters limited to -1.0 dBFS), then `scripts/selftest.sh scripts/selftest/limited-check-wait.txt 300`. The sheet opened right after Add Pre-masters says "Limited check: waiting for 6 tracks". Left open, it says "6 of 6 tracks peak at exactly -1.0 dBTP. They look limited. …" after 22.7 s. The export could start throughout ("can export true").
+
+### Version
+
+0.15.4. About shows "Version 0.15.4 (43)".
+
+## Several sequences: New, Duplicate, Rename, Delete, switching, undo, format 5 (0.16.0)
+
+Sets step 2 from `docs/261203-tape-sequence-sets-plan.md` (revision 2), built on 0.15.4. Step 3 ("Also used in …", This Sequence Only) is not part of it. Nothing staged or committed.
+
+![Sequence with two sequences, Radio shown](/tmp/tape-sequence-sets.png)
+
+### What works
+
+- **Sequence menu**, a new group at the top: New Sequence, Duplicate Sequence, Rename Sequence…, Delete Sequence…. With two or more sequences, one item per sequence follows, the shown one checked. New and Duplicate are on once the project has a sequence; Rename and Delete need two.
+- **Header pop-up** at the right of the album line, only with two or more: the names with a check, then the same four commands. The window title reads "Album.tape — Radio" in the Sequence view.
+- **The naming sheet**, when the project gets its second sequence: "This project now has two sequences. Name them." The existing one is offered its album name (or "Sequence 1"), the new one "… copy" (Duplicate) or "Sequence 2" (New). Return makes both names and the new sequence as one undo step; Cancel makes nothing. Later ones are named at once: "Sequence 3", "Radio copy", "Radio copy 2".
+- **Duplicate** goes right after the shown one. It has every row with a new row id and the same track. Each row keeps its title and the title's state (followed or entered by hand), its trims, fades, gap and note, and the sides. The **note to the engineer** belongs to the sequence and is copied. **New** has the artist, album, gap and side length and no rows.
+- **Delete** asks "Delete the sequence “Vinyl”? Its files stay in the project." It shows the next one (the one before at the end). With one left, the name is gone and the file is written as before.
+- **Switching** stops playback and shows the other at once, with its own playhead, selection and scroll; it is not an undo step. Each one's place is saved with the document and comes back after reopening. The Master | Pre-master | Clean switch and Match Loudness stay per project.
+- **Files are shared.** Replace File, Locate, a rename in the Finder, Set or Remove Pre-master or Clean, alignments and confirmations apply to every sequence that plays the track. Titles that follow the file follow in every sequence, and a row added in one joins a track the other has. Missing files, Locate Missing Files, the file check, the self-contained copy and own audio see the files of every sequence, each once.
+- **Undo across sequences.** Undo or redo of an edit to rows (a title, a gap, the note, a removed row) shows that sequence first. Undo of a change to files only (Remove Pre-master, Replace's file part, an alignment) stays on the shown one. New, Duplicate, Rename and Delete are undo steps; undoing Delete brings the sequence back and shows it.
+- **On disk.** One sequence is written exactly as before (format 4 or older). Two or more are format 5: beside the shown one's joined `sequence`, the document has `sequenceFiles`, `sequenceTracks` (with `clean`, `cleanPair` and `cleanOwnAlignment` as optional keys), `pairAlignments` (pairs of master and pre-master, or master and clean), `sequences` (id, name, artist, album, gap, side target, the note, rows naming their track) and `activeSequence`. Only records some row reaches are written. A build that knows format 4 refuses it as newer and does not save over it.
+
+### Decisions for you
+
+- **New Sequence starts empty** and copies the artist, album, default gap and side target. The plan does not say what New copies.
+- **Export is unchanged.** The plan puts the sequence name in the export folder name, tracklist.txt and reference.txt; it was not in the list for this step, so Export Pre-master exports the shown sequence as before. It is the next small step if you want it.
+- **The view is now also saved at close and quit**, not only when playback stops, so the selection and scroll per sequence come back. With one sequence, this only saves the playhead and view as they were at close.
+
+### How to check
+
+- `cd TapeCore && swift test`: 274 tests, 12 skipped, 0 failures. The new `SequenceSetsTests` (9) cover:
+  - Duplicate: same tracks and titles, the note, new row ids; New;
+  - each sequence keeps its own decisions while Replace File follows in both;
+  - files of every sequence are seen once; Delete and the last one left;
+  - one sequence written byte for byte as before; the format 5 round trip, byte for byte and with no unknown fields; unused records not written;
+  - a change to files only is not a sequence change.
+
+  The format test that stood for "a newer format" now uses `latestVersion + 1`.
+- The round trip on the real projects (`TAPE_ROUNDTRIP`, copies in `/tmp/tape-real160`) writes them back byte for byte. Four of the six earlier projects still exist and were checked.
+- `python3 scripts/selftest/make-handover-album.py`, then `scripts/selftest.sh scripts/selftest/sequence-sets.txt 1200` (12 tracks with pre-masters):
+  - one sequence: no name, no pop-up, Rename and Delete off;
+  - Duplicate offers "Gate of Years" and "Gate of Years copy", and Cancel leaves one sequence;
+  - named "Vinyl" and "Radio": Radio has the 12 rows with "Halo" typed and the note;
+  - in Radio, removing row 12, retitling row 1 and a new note leave Vinyl with 12 rows and its note;
+  - switching while playing stops playback; Vinyl comes back with selection [2] and scroll 70, Radio with [2 3] and 66;
+  - Undo on Vinyl of Radio's note shows Radio, and Redo stays there;
+  - Remove Pre-master in Vinyl, then Undo on Radio, stays on Radio with the pre-master back;
+  - New gives "Sequence 3" (no rows), Rename makes it "Bonus", Delete and Undo bring it back;
+  - reopened: three sequences, each with its rows, note, playhead and selection.
+- A shorter probe confirmed the scroll (120) and the selection come back after reopening.
+
+### Version
+
+0.16.0. About shows "Version 0.16.0 (43)".
+
+## Sequence row: line 2 follows the switch, a status line per version, a wider TRACK column (0.16.1)
+
+### What changed
+
+- **Line 2** follows the switch, as line 1 does. It shows the name the export writes for that version:
+  - on Master, the reference master's name ("01-Two Faces 07 Rev Nov03 Master-reference-master.wav"); on a row without a pre-master, the pre-master name, because the export writes its master under it;
+  - on Pre-master, the pre-master name; on Clean, the clean name;
+  - "no pre-master yet" or "no clean" in orange when the row has no such file.
+
+  Editing the title is unchanged.
+- **Status:** the row's own line comes first (title kept, file missing, loudness warnings). Then there is one line for each version that has something to say, starting with its badge, P or C, with its own buttons at the right:
+  - unconfirmed: "P differs from the master at 0:15–0:20 [Go To] [Confirm]";
+  - confirmed: "P difference 0:15–0:25, confirmed [Go To]".
+
+  The version on the switch always gets a line; the other one gets a line only when it has a problem. The row grows by a line for each extra status line.
+- **Narrow column:** each wording has shorter forms, and the first one that fits is used, from "differs from the master at 0:15–0:20" down to "differs 0:15–0:20". The time range is never cut. If even the shortest form won't fit beside the buttons, the words take the line and the buttons move to the line below. Each button's tooltip names the version and gives the whole text, for example "Go to where the clean differs: Clean differs from the master from 0:45 to the end. Probably a different edit."
+- **TRACK column:** drag the border between TRACK and WAVEFORM in the header. A double-click on the border fits the longest name on line 1 or line 2, at most half the window. The width can't go below 150 points. It is saved per project as `view.sequenceTitleWidth` (see datenmodell.md).
+
+### Screenshots
+
+Row 01 has a pre-master that differs at 0:15–0:20 and a clean that differs from 0:45 to the end. Row 02's pre-master difference is confirmed. Row 03 has only a master.
+
+Master:
+
+![Master](/tmp/tape-rowstatus-master.png)
+
+Pre-master:
+
+![Pre-master](/tmp/tape-rowstatus-premaster.png)
+
+Clean:
+
+![Clean](/tmp/tape-rowstatus-clean.png)
+
+The column at its minimum of 150 points:
+
+![Narrow](/tmp/tape-rowstatus-narrow.png)
+
+### Checked
+
+- `cd TapeCore && swift test`: 274 tests, 12 skipped, 0 failures.
+- `python3 scripts/selftest/make-row-status.py`, then `scripts/selftest.sh scripts/selftest/sequence-row-status.txt 900`. The new commands are `sequence statuslines <row>` and `sequence column drag <dx> | fit | now`. Results:
+  - masters only: on Master, line 2 is the pre-master name; on Pre-master it is "no pre-master yet" (orange); on Clean it is "no clean" (orange);
+  - with versions: row 01 shows a P line and a C line, each with Go To and Confirm and with tooltips naming the version, on all three switch positions;
+  - after Confirm on row 02: "difference 0:15–0:25, confirmed" with Go To only;
+  - at 150 points: "differs 0:15–0:20" and "differs 0:45 to the end" each sit on one line, with the buttons on the line below;
+  - Fit gives 414 points (the longest name); a drag of +2000 stops at 671 of 1343; after a drag to 451 and a reopen, the width is still 451.
+- `scripts/selftest.sh scripts/selftest/sequence-row-lines.txt` (handover album): line 1 is unchanged. Line 2 now follows the switch, and on Clean row 3 says "no clean".
+
+### Version
+
+0.16.1. About shows "Version 0.16.1 (43)".
+
+## Sequence: show me the difference (0.17.0)
+
+### What changed
+
+- **Bars on the row.** Each differing span is a thin bar along the top of the row's waveform: orange, or grey once confirmed.
+  - On Pre-master and Clean the row shows that version's spans; on Master it shows both, the clean's just under the pre-master's.
+  - A click on a bar opens the difference view.
+- **One finding when both agree.** When the pre-master and the clean differ over the same spans (each end within 0.5 s), the row says it once: "P and C both differ 2:05–2:15. The master may be the odd one." It has one Go To and one Confirm, and Confirm sets both in one undo step ("Confirm Differences").
+- **The difference view.** Go To, or a click on a bar, moves the playhead as before and opens a panel under the row. A second click or Escape closes it, and only one is open at a time. The panel shows:
+  - the master on top and the version below it, or both versions when they differ alike;
+  - all lanes lined up through the offset, 3 s either side of the span, with the span shaded and the playhead running through every lane;
+  - the versions brought to the master's loudness for the picture, then all lanes scaled alike so the tallest fits;
+  - a click in a lane moves the playhead there; Space, 1, 2 and 3 work as everywhere in Sequence;
+  - per version, a value for each octave band (50 Hz to 6.4 kHz) and for the level, in dB, then Tape's guess in one sentence;
+  - the buttons Confirm, Replace Pre-master… / Replace Clean…, and Close.
+- **The numbers** say how the master stands to the version inside the span, compared with how it stands over the rest of the track. Negative means the master is lower here than usual. Example: "lows −6" means the master has 6 dB less low end in this span than elsewhere. Values from 3 dB (2 dB for the level) are orange.
+- **Every finding's tooltip** says once what was compared: "Compared with the master every 10 ms: loudness and the balance of the octave bands. Limiting, fades and a fixed EQ are ignored." This covers the Go To and Confirm buttons, the bars and the row tooltip.
+- **Nothing new is saved.** Confirmations are stored as before. The explanation is computed on demand from the same envelopes the check reads: per 10 ms the loudness, the octave band levels and the offset. The only addition is that the envelope now keeps each hop's mean band level, which was computed already, so a band's absolute level can be read.
+
+### The guess and its thresholds
+
+The rules are applied in the order the prompt gives (`DifferenceExplanation.explain`):
+
+1. **One file silent:** in at least half of the span's hops one file is 40 dB or more under its loud level (its 95th percentile) while the other has music. 40 dB is the check's own "quiet" line, so silence means the same thing in both places.
+2. **Different length:** the check says the span runs to the end, or the span ends within 1 s of either file's end.
+3. **Different music:** the events don't line up. "Events" are each band's fast movement, meaning its level less its own average over ±250 ms. Slow level rides and EQ drop out of that; drum hits and note changes remain. I correlate them band by band inside the span and over the 5 s stretches of the rest. Different music is when the span reaches less than 0.6 of the rest's median, the same ratio the check uses for its sections.
+4. **Processing:** the events line up and one band departs by at least 3 dB from the median of all bands. The sentence names the region: low end (50–200 Hz), low mids, mids or high end.
+5. **Level move:** the events line up and the level departs by at least 2 dB.
+6. Otherwise: "Cannot tell. Listen."
+
+How I chose them:
+- **3 dB for a band** is clearly audible as a tone change on a whole octave. It is also well above the scatter between bands I measured on matching passages: in the generated tests and on Spectral Pulses and Sine Excavation, unchanged stretches stay within about ±1.5 dB of each other.
+- **2 dB for the level** is about twice the scatter of the level on matching passages.
+- **The 0.6 ratio for events** separates the generated cases cleanly:
+  - same music stays at 0.97–1.0 of the rest (the generated cases, A3 and B3);
+  - a moved section reaches 0.19–0.27, against 0.76–0.99 in the rest;
+  - a longer edit reaches −0.03.
+
+### Tests
+
+- `swift test`: 281 tests, 12 skipped, 0 failures. The new `DifferenceExplanationTests` (7) use generated media for each guess, with the change applied to the master before its limiter. Each gives its sentence:
+
+  | Generated change | Guess, with the measured values |
+  |---|---|
+  | Silent stretch | "the master is silent from 0:10" |
+  | Longer edit | different length (the check runs to the end) |
+  | Moved section | different music (events 0.19 against 0.99) |
+  | Low shelf of 10 dB under 200 Hz | processing, "less low end" (50 Hz −6.9, 100 Hz −5.5, the others within 1.5) |
+  | Level dip | level move, "8 dB quieter" |
+  | Unchanged | "Cannot tell. Listen." |
+
+- `python3 scripts/selftest/make-difference-view.py`, then `scripts/selftest.sh scripts/selftest/sequence-difference-view.txt`:
+  - row 1 has a pre-master and a 44.1 kHz clean, both differing at 0:15–0:25;
+  - it shows one line, "P and C both differ 0:15–0:25", with one Go To and one Confirm, and its bar shows on all three switch positions;
+  - a click on the bar opens three lanes;
+  - the pre-master and the 44.1 kHz clean each fit the master best at 0 columns apart, so the same moment is at the same x;
+  - Confirm confirms both ("Confirm Differences"), and Undo and Redo work;
+  - a second click and Escape both close the panel;
+  - row 2 (pre-master only) shows two lanes; Confirm turns its bar grey;
+  - after `sequence reopen` both rows are still confirmed and grey.
+
+![The difference view, pre-master and clean](/tmp/tape-diffview-panel.png)
+
+- Regression: `sequence-premaster-differs.txt` and `sequence-row-status.txt` give the same findings, Go To positions, confirmations and export as before.
+
+### My real case: a copy of MaikBluhm-GateOfYear-03
+
+The project was copied to `/tmp/tape-gate03/GateOfYear-03 copy.tape` and only the copy was opened (`scripts/selftest/real-gate03-differences.txt`). In your project both findings were already confirmed, as "differs" findings of the pre-master and the clean over the same spans, so the row now shows each as one grey finding.
+
+**A3, Spectral Pulses (master revision 32).** The pre-master and the clean both differ at 2:05–2:15, and the two give the same numbers:
+
+| 50 | 100 | 200 | 400 | 800 | 1.6k | 3.2k | 6.4k | Level |
+|---|---|---|---|---|---|---|---|---|
+| +3.2 | +3.2 | +2.3 | +1.6 | +1.4 | +1.3 | +1.9 | +2.4 | +3.1 |
+
+- The events inside the span line up 0.82, against 0.84 in the rest of the track.
+- The guess: "Looks like a level move: the master is 3 dB louder here. Same take."
+- The check's own 5-second sections there:
+  - the loudness correlation is 0.16 and 0.19 against the pre-master, and 0.45 against the clean, where the median is 0.85;
+  - in those sections the files move only 2.5 to 3 dB, against 3.4 to 5.8 dB around them;
+  - the master is 11.1 dB above the pre-master there, against 8 to 9.5 dB around it.
+
+![A3](/tmp/tape-gate03-A3.png)
+
+**B3, Sine Excavation.** The pre-master and the clean both differ at 2:55–3:00 and 3:05–3:10, again with the same numbers in both:
+
+| Span | 50 | 100 | 200 | 400 | 800 | 1.6k | 3.2k | 6.4k | Level |
+|---|---|---|---|---|---|---|---|---|---|
+| 2:55–3:00 | +0.1 | −0.3 | +0.6 | +0.3 | +0.3 | +0.1 | +0.5 | +0.3 | +1.8 |
+| 3:05–3:10 | +0.1 | +0.2 | +0.5 | +0.5 | +1.5 | +0.9 | +0.5 | +0.1 | +1.7 |
+
+- The events line up 0.95 and 0.92, against 0.94 in the rest.
+- The guess for both spans: "Cannot tell. Listen."
+- The check's sections:
+  - the correlation is 0.52 and 0.49 against the pre-master, and 0.38 and 0.31 against the clean, where the limit is 0.54 and 0.53;
+  - the neighbouring sections are not much higher: 0.59, 0.62 and 0.72 against the pre-master, and as low as 0.40 against the clean;
+  - the files move only 1.5 to 2.2 dB there.
+
+![B3](/tmp/tape-gate03-B3-1.png)
+
+**Is the check right?** I think it is too sensitive in both cases, and it fires on processing alone.
+- **B3:** no band departs and the level departs by under 2 dB. The events line up as well as anywhere in the track. The sections it flags are steady passages where the loudness barely moves (1.5–2.2 dB), and with that little movement the correlation of the raw loudness curves is mostly noise. 0.49 against a limit of 0.54 is a coin toss.
+- **A3:** the same music, as the events show (0.82 against 0.84). It is a quieter, steadier passage that the master lifts by about 3 dB relative to the rest, which is what a compressor or limiter does to a quiet part. You hear the same thing because it is the same take, with the master's dynamics processing. The check counts that as "different" because inside such a passage the processing changes the shape of small level movements.
+
+What I would change in the check (not changed in this prompt):
+1. Only let a section count when the loudness really moves there. Today a section needs a standard deviation of 1 dB; about 3 dB would ignore steady passages like these.
+2. Before flagging a section, also require the events (the band movements without slow level changes) to disagree, at under 0.6 of the rest's median.
+
+    On every case I have, the second rule keeps the real differences and drops these two:
+    - the generated moved sections and edits fall to 0.27 or below;
+    - A3 and B3 stay at 0.82–0.95.
+
+### Version
+
+0.17.0. About shows "Version 0.17.0 (43)".

@@ -145,6 +145,8 @@ private struct TrackSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SequenceInspectorStyle.header("Track " + (editor.sequence.numbers(bySide: true)[entry.id] ?? ""))
+            SequenceInspectorStyle.row("File", editor.shownFile(entry).baseName)
+                .help("The file of the version the switch shows, as the row's first line")
             CommitField(label: "Title", value: entry.title) { editor.renameSequenceEntry(entry.id, to: $0) }
                 .id("title" + entry.id.uuidString)
             titleState

@@ -1,0 +1,15 @@
+# The limited check waits for tracks still being measured (0.15.4).
+# Media: python3 scripts/selftest/make-limited-album.py (six pre-masters at -1.0 dBFS in /tmp/tape-limited).
+# Done when the sheet, opened right after the pre-masters are added, says "Limited check: waiting for N tracks" and,
+# with the sheet left open, turns into "6 of 6 tracks peak at exactly -1.0 dBTP. They look limited. …" once they are
+# measured. Warn only: the export can go ahead throughout.
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-limited/masters/01 Alder - Master.wav" "/tmp/tape-limited/masters/02 Birch - Master.wav" "/tmp/tape-limited/masters/03 Cedar - Master.wav" "/tmp/tape-limited/masters/04 Dogwood - Master.wav" "/tmp/tape-limited/masters/05 Elm - Master.wav" "/tmp/tape-limited/masters/06 Fir - Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-limited/versions
+sequence addpre ok
+sequence premaster /tmp/tape-limited/Export tracks plan limitedwait
+sequence measured
+quit

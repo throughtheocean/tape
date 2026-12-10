@@ -12,14 +12,21 @@ struct SequenceColumns {
     var loudness: ClosedRange<CGFloat>
     var truePeak: ClosedRange<CGFloat>
 
-    init(width: CGFloat) {
+    static let minTitleWidth: CGFloat = 150
+
+    /// The widest the TRACK column may be dragged or fitted: half the width.
+    static func maxTitleWidth(_ width: CGFloat) -> CGFloat { max(minTitleWidth, (width / 2).rounded(.down)) }
+
+    /// `titleWidth`: the TRACK column as dragged, nil for its default.
+    init(width: CGFloat, titleWidth: Double? = nil) {
         func column(_ x: inout CGFloat, _ w: CGFloat, space: CGFloat = 10) -> ClosedRange<CGFloat> {
             defer { x += w + space }
             return x...(x + w)
         }
         var x = Self.padding
         number = column(&x, 34)
-        title = column(&x, min(300, max(150, width * 0.22)), space: 14)
+        let shown = titleWidth.map { min(max(CGFloat($0), Self.minTitleWidth), Self.maxTitleWidth(width)) }
+        title = column(&x, shown ?? min(300, max(Self.minTitleWidth, width * 0.22)), space: 14)
         let right: CGFloat = 382 + Self.padding
         wave = column(&x, max(80, width - x - right - 14), space: 14)
         length = column(&x, 92)
@@ -40,6 +47,10 @@ final class SequenceView: NSView, NSTextFieldDelegate {
     /// Artist and album, edited in place with a click: Return confirms, Escape cancels, Tab goes from Artist to Album.
     let artistField = SequenceView.titleField("Artist", weight: .semibold)
     let albumField = SequenceView.titleField("Album", weight: .regular)
+    /// The project's sequences and their commands; shown with two or more.
+    let sequencePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var shownPopup: [SequenceName] = []
+    private var shownPopupActive: UUID?
 
     static let albumHeight: CGFloat = 36
     static let headerHeight: CGFloat = 26
@@ -68,7 +79,46 @@ final class SequenceView: NSView, NSTextFieldDelegate {
             addSubview(f)
         }
         artistField.nextKeyView = albumField
+        sequencePopup.controlSize = .small
+        sequencePopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        sequencePopup.toolTip = "The sequence shown. Each has its own order, titles, gaps and note; files are shared."
+        addSubview(sequencePopup)
+        editor.sequenceScroll = (get: { [weak self] in Double(self?.scroll.contentView.bounds.minY ?? 0) },
+                                 set: { [weak self] y in
+                                     guard let self else { return }
+                                     self.list.fitSize(to: self.scroll.contentSize)
+                                     let top = min(max(0, y), max(0, self.list.frame.height - self.scroll.contentSize.height))
+                                     self.scroll.contentView.scroll(to: NSPoint(x: 0, y: top))
+                                     self.scroll.reflectScrolledClipView(self.scroll.contentView)
+                                 })
         showAlbum()
+    }
+
+    /// The pop-up lists the sequences, the shown one checked, then the commands that make, rename and delete them.
+    private func showSequences() {
+        let p = editor.document.project
+        guard p.sequences != shownPopup || p.activeSequenceID != shownPopupActive || sequencePopup.menu?.items.first?.target == nil else { return }
+        shownPopup = p.sequences
+        shownPopupActive = p.activeSequenceID
+        sequencePopup.isHidden = p.sequences.count < 2
+        let menu = NSMenu()
+        for s in p.sequences {
+            let item = NSMenuItem(title: s.name.isEmpty ? "Untitled" : s.name, action: #selector(MainWindowController.showSequenceItem(_:)),
+                                  keyEquivalent: "")
+            item.representedObject = s.id
+            item.state = s.id == p.activeSequenceID ? .on : .off
+            item.target = window?.windowController
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        for (title, action) in MainMenu.sequenceCommands {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = window?.windowController
+            menu.addItem(item)
+        }
+        sequencePopup.menu = menu
+        sequencePopup.selectItem(at: p.sequences.firstIndex { $0.id == p.activeSequenceID } ?? 0)
+        needsLayout = true
     }
 
     private static func titleField(_ placeholder: String, weight: NSFont.Weight) -> NSTextField {
@@ -125,23 +175,86 @@ final class SequenceView: NSView, NSTextFieldDelegate {
 
     override var isFlipped: Bool { true }
 
+    // MARK: The border between TRACK and WAVEFORM
+
+    /// Where the border sits in the column header, with room to grab it.
+    var titleBorderRect: NSRect {
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
+        return NSRect(x: cols.title.upperBound + 7 - 4, y: Self.albumHeight, width: 8, height: Self.headerHeight)
+    }
+
+    private var borderDrag: (startX: CGFloat, startWidth: CGFloat)?
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(titleBorderRect, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard titleBorderRect.contains(p) else { return super.mouseDown(with: event) }
+        list.commitEditing()
+        if event.clickCount == 2 {
+            fitTitleColumn()
+            return
+        }
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
+        borderDrag = (p.x, cols.title.upperBound - cols.title.lowerBound)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let drag = borderDrag else { return super.mouseDragged(with: event) }
+        let p = convert(event.locationInWindow, from: nil)
+        setTitleWidth(drag.startWidth + p.x - drag.startX)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard borderDrag != nil else { return super.mouseUp(with: event) }
+        borderDrag = nil
+        editor.saveView()
+    }
+
+    /// Double-click on the border: as wide as the longest file or export name, up to half the window.
+    func fitTitleColumn() {
+        setTitleWidth(list.longestNameWidth())
+        editor.saveView()
+    }
+
+    func setTitleWidth(_ w: CGFloat) {
+        let width = min(max(w, SequenceColumns.minTitleWidth), SequenceColumns.maxTitleWidth(bounds.width)).rounded()
+        guard editor.sequenceTitleWidth != Double(width) else { return }
+        editor.sequenceTitleWidth = Double(width)
+        window?.invalidateCursorRects(for: self)
+        needsLayout = true
+        needsDisplay = true
+        list.needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
         let top = Self.albumHeight + Self.headerHeight
         scroll.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - Self.footerHeight))
-        let cols = SequenceColumns(width: bounds.width)
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
         let artistWidth = min(320, max(140, bounds.width * 0.28))
         artistField.frame = NSRect(x: cols.number.lowerBound - 2, y: 9, width: artistWidth, height: 21)
+        sequencePopup.sizeToFit()
+        let popupWidth = min(240, max(120, sequencePopup.frame.width))
+        sequencePopup.frame = NSRect(x: bounds.width - SequenceColumns.padding - popupWidth, y: 7, width: popupWidth, height: 22)
+        let right = sequencePopup.isHidden ? bounds.width - SequenceColumns.padding : sequencePopup.frame.minX - 12
         albumField.frame = NSRect(x: artistField.frame.maxX + 12, y: 9,
-                                  width: min(420, max(140, bounds.width - artistField.frame.maxX - 12 - SequenceColumns.padding)),
-                                  height: 21)
+                                  width: min(420, max(140, right - artistField.frame.maxX - 12)), height: 21)
         list.fitSize(to: scroll.contentSize)
+        if let y = editor.pendingSequenceScroll, list.frame.height > scroll.contentSize.height {
+            editor.pendingSequenceScroll = nil
+            editor.sequenceScroll?.set(y)
+        }
         needsDisplay = true
     }
 
     /// Called every display frame while the view is shown.
     func refresh() {
         showAlbum()
+        showSequences()
         list.fitSize(to: scroll.contentSize)
         list.refresh()
         let footer = footerText
@@ -165,7 +278,7 @@ final class SequenceView: NSView, NSTextFieldDelegate {
     override func draw(_ dirtyRect: NSRect) {
         Theme.timeline.setFill()
         bounds.fill()
-        let cols = SequenceColumns(width: bounds.width)
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10, weight: .semibold),
                                                     .foregroundColor: Theme.secondaryText]
         func label(_ text: String, _ col: ClosedRange<CGFloat>, right: Bool = false) {
@@ -174,7 +287,7 @@ final class SequenceView: NSView, NSTextFieldDelegate {
             (text as NSString).draw(at: NSPoint(x: x, y: Self.albumHeight + (Self.headerHeight - size.height) / 2), withAttributes: attrs)
         }
         label("#", cols.number)
-        label("TITLE", cols.title)
+        label("TRACK", cols.title)
         label("WAVEFORM", cols.wave)
         label("LENGTH", cols.length, right: true)
         label("GAP AFTER", cols.gap, right: true)
@@ -182,6 +295,8 @@ final class SequenceView: NSView, NSTextFieldDelegate {
         label("TRUE PEAK", cols.truePeak, right: true)
         Theme.separator.setFill()
         NSRect(x: 0, y: Self.albumHeight + Self.headerHeight - 1, width: bounds.width, height: 1).fill()
+        let border = titleBorderRect
+        NSRect(x: border.midX, y: border.minY + 6, width: 1, height: border.height - 12).fill()
 
         let footer = NSRect(x: 0, y: bounds.height - Self.footerHeight, width: bounds.width, height: Self.footerHeight)
         Theme.chrome.setFill()
@@ -221,6 +336,8 @@ final class SequenceView: NSView, NSTextFieldDelegate {
 @MainActor
 final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        if let button = statusButton(at: point) { return button.toolTip }
+        if let tip = differenceToolTip(at: point) { return tip }
         guard let r = row(at: point), case let .track(e) = r.kind, let entry = editor.sequence.entry(e.id) else { return "" }
         return toolTip(entry) ?? ""
     }
@@ -255,12 +372,14 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     }
 
     private(set) var rows: [Row] = []
-    private var builtFrom: (sequence: TapeSequence, timeline: SequenceTimeline, width: CGFloat)?
+    private var builtFrom: (sequence: TapeSequence, timeline: SequenceTimeline, width: CGFloat, title: Double?, lines: [UUID: Int],
+                            panel: EditorController.DifferencePanel?, bars: [UUID: [DifferenceBar]])?
     /// Waveform paths by entry and version: the active one filled, the other as an outline in the zoomed views.
     private var waveforms: [WaveSlot: (key: WaveKey, path: CGPath)] = [:]
     private var drawn: DrawnState?
     private var lastPlayingRow: UUID?
     private var lastCursor: UUID?
+    private var lastPanel: EditorController.DifferencePanel?
     private var hoverRow: UUID?
     /// Buttons on a row's status line.
     /// Each but Locate is for the row's pre-master or clean version.
@@ -274,16 +393,30 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         case goToDifference(SequenceVersion)
         /// The difference is heard and meant (this pair of files only).
         case confirmDifference(SequenceVersion)
+        /// Pre-master and clean differ alike: one Go To and one Confirm for both.
+        case goToBoth
+        case confirmBoth
+        /// In the difference view: Replace File… for the version, and Close.
+        case replace(SequenceVersion)
+        case closeDifference
+        /// A click on a span's bar: the difference view of span `span`.
+        case showDifference([SequenceVersion], span: Int)
 
         var title: String {
             switch self {
             case .locate: return "Locate…"
-            case .confirm, .confirmDifference: return "Confirm"
+            case .confirm, .confirmDifference, .confirmBoth: return "Confirm"
             case .align: return "Align…"
-            case .goToDifference: return "Go To"
+            case .goToDifference, .goToBoth, .showDifference: return "Go To"
+            case let .replace(v): return "Replace \(v.title)…"
+            case .closeDifference: return "Close"
             }
         }
     }
+
+    /// Said once in the tooltip of every finding.
+    static let comparedText = "Compared with the master every 10 ms: loudness and the balance of the octave bands. "
+        + "Limiting, fades and a fixed EQ are ignored."
     private var actionRects: [UUID: [(rect: NSRect, action: RowAction)]] = [:]
     /// Locate, Confirm or Align… on a row's status line (the window does them).
     var onRowAction: (UUID, RowAction) -> Void = { _, _ in }
@@ -321,6 +454,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         var version: SequenceVersion
         var aligning: [UUID]?
         var titleKept: Set<UUID>
+        var panel: EditorController.DifferencePanel?
     }
 
     enum Handle: Hashable {
@@ -396,9 +530,15 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     }
 
     private func rebuildRowsIfNeeded(width: CGFloat) {
-        let sequence = editor.sequence, timeline = editor.sequenceTimeline
-        if let b = builtFrom, b.sequence == sequence, b.timeline == timeline, b.width == width { return }
-        builtFrom = (sequence, timeline, width)
+        let sequence = editor.sequence, timeline = editor.sequenceTimeline, title = editor.sequenceTitleWidth
+        let cols = SequenceColumns(width: width, titleWidth: title)
+        let lines = Dictionary(sequence.entries.map { ($0.id, statusLineCount($0, width: cols.title.upperBound - cols.title.lowerBound)) },
+                               uniquingKeysWith: { a, _ in a })
+        let panel = editor.differencePanel
+        let barSignature = Dictionary(sequence.entries.map { ($0.id, differenceBars($0)) }, uniquingKeysWith: { a, _ in a })
+        if let b = builtFrom, b.sequence == sequence, b.timeline == timeline, b.width == width, b.title == title, b.lines == lines,
+           b.panel == panel, b.bars == barSignature { return }
+        builtFrom = (sequence, timeline, width, title, lines, panel, barSignature)
         let numbers = sequence.numbers(bySide: true)
         let slots = Dictionary(timeline.slots.map { ($0.entryID, $0) }, uniquingKeysWith: { a, _ in a })
         let sides = timeline.sides(sequence)
@@ -413,10 +553,13 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         for (i, item) in sequence.items.enumerated() {
             switch item {
             case let .track(entry):
+                // A line more for each status line past the first.
+                var height = Self.trackHeight + CGFloat(max(0, (lines[entry.id] ?? 1) - 1)) * Self.statusLineHeight
+                if panel?.entryID == entry.id { height += panelHeight(panel!) }
                 out.append(Row(kind: .track(entry), itemIndex: i, itemID: item.id,
-                               rect: NSRect(x: 0, y: y, width: width, height: Self.trackHeight), slot: slots[item.id],
+                               rect: NSRect(x: 0, y: y, width: width, height: height), slot: slots[item.id],
                                number: numbers[item.id] ?? ""))
-                y += Self.trackHeight
+                y += height
             case .sideBreak:
                 out.append(Row(kind: .side(byBreak[item.id]), itemIndex: i, itemID: item.id,
                                rect: NSRect(x: 0, y: y, width: width, height: Self.sideHeight), slot: nil, number: ""))
@@ -425,7 +568,28 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
         rows = out
         removeAllToolTips()
-        for row in out where row.entry != nil { addToolTip(row.rect, owner: self, userData: nil) }
+        // The buttons have tooltips of their own, so the row's is put around them.
+        for row in out {
+            guard let entry = row.entry else { continue }
+            let origin = statusOrigin(row.rect)
+            var rest = [row.rect]
+            for placed in placeStatus(statusLines(entry), width: cols.title.upperBound - cols.title.lowerBound) {
+                for b in placed.buttons {
+                    let r = b.rect.offsetBy(dx: origin.x, dy: origin.y)
+                    addToolTip(r, owner: self, userData: nil)
+                    rest = rest.flatMap { Self.subtract(r, from: $0) }
+                }
+            }
+            for bar in placedBars(row, entry) {
+                addToolTip(bar.rect, owner: self, userData: nil)
+                rest = rest.flatMap { Self.subtract(bar.rect, from: $0) }
+            }
+            if let panel = panelRect(row) {
+                addToolTip(panel, owner: self, userData: nil)
+                rest = rest.flatMap { Self.subtract(panel, from: $0) }
+            }
+            for r in rest where r.width > 0 && r.height > 0 { addToolTip(r, owner: self, userData: nil) }
+        }
         if let editing { placeField(for: editing) }
         needsDisplay = true
     }
@@ -440,7 +604,8 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         let doc = editor.document
         var lines = ["Master: \(doc.currentFile(entry).fileName)"]
         for v in versions { lines += toolTip(entry, v) }
-        return (lines + byHand).joined(separator: "\n")
+        let differs = versions.contains { if case .differs? = doc.premasterDifference(entry, $0) { return true } else { return false } }
+        return (lines + byHand + (differs ? [Self.comparedText] : [])).joined(separator: "\n")
     }
 
     static let exportNameAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10),
@@ -493,6 +658,16 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         return lines
     }
 
+    /// `rect` minus `hole`: up to four rects around it.
+    static func subtract(_ hole: NSRect, from rect: NSRect) -> [NSRect] {
+        let h = hole.intersection(rect)
+        guard !h.isEmpty else { return [rect] }
+        return [NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: h.minY - rect.minY),
+                NSRect(x: rect.minX, y: h.maxY, width: rect.width, height: rect.maxY - h.maxY),
+                NSRect(x: rect.minX, y: h.minY, width: h.minX - rect.minX, height: h.height),
+                NSRect(x: h.maxX, y: h.minY, width: rect.maxX - h.maxX, height: h.height)].filter { $0.width > 0 && $0.height > 0 }
+    }
+
     func row(at p: NSPoint) -> Row? { rows.first { $0.rect.minY <= p.y && p.y < $0.rect.maxY } }
 
     func rowRect(_ id: UUID) -> NSRect? { rows.first { $0.itemID == id }?.rect }
@@ -501,19 +676,50 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     func row(item index: Int) -> Row? { rows.first { $0.itemIndex == index } }
 
     func waveRect(in row: NSRect) -> NSRect {
-        let cols = SequenceColumns(width: bounds.width)
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
         return NSRect(x: cols.wave.lowerBound, y: row.minY + 9, width: cols.wave.upperBound - cols.wave.lowerBound,
-                      height: row.height - 18)
+                      height: Self.trackHeight - 18)
     }
 
+    /// The title field, on line 2 where the export name is.
     func titleRect(in row: NSRect) -> NSRect {
-        let cols = SequenceColumns(width: bounds.width)
-        return NSRect(x: cols.title.lowerBound - 3, y: row.minY + 7, width: cols.title.upperBound - cols.title.lowerBound + 6, height: 22)
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
+        return NSRect(x: cols.title.lowerBound - 3, y: row.minY + 27, width: cols.title.upperBound - cols.title.lowerBound + 6, height: 18)
     }
+
+    /// Both lines of the track column, where a double-click edits the title.
+    func trackRect(in row: NSRect) -> NSRect {
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
+        return NSRect(x: cols.title.lowerBound - 3, y: row.minY + 7, width: cols.title.upperBound - cols.title.lowerBound + 6, height: 38)
+    }
+
+    /// The row's two lines: the file name (without extension) of the version the switch shows, or of the file the
+    /// row plays without it; then the name the export writes for the version on the switch, with the ✎ when the
+    /// title was entered by hand, or in orange that the row has no file of that version (`noVersion`).
+    func rowLines(_ entry: SequenceEntry, number: String) -> (file: String, exportName: String, noVersion: Bool, byHand: Bool) {
+        let name = exportName(entry, number: number)
+        return (editor.shownFile(entry).baseName, name ?? Self.noVersionText(editor.sequenceVersion), name == nil, Self.titleByHand(entry))
+    }
+
+    /// The TRACK column as wide as its longest line 1 or line 2 (with the ✎) over every row.
+    func longestNameWidth() -> CGFloat {
+        let fileAttrs = attrs(.systemFont(ofSize: 13, weight: .medium), Theme.primaryText)
+        let mark = (Self.byHandMark as NSString).size(withAttributes: Self.exportNameAttributes).width + 4
+        var widest: CGFloat = 0
+        for row in rows {
+            guard let entry = row.entry else { continue }
+            let l = rowLines(entry, number: row.number)
+            widest = max(widest, (l.file as NSString).size(withAttributes: fileAttrs).width,
+                         (l.exportName as NSString).size(withAttributes: Self.exportNameAttributes).width + (l.byHand ? mark : 0))
+        }
+        return ceil(widest) + 6
+    }
+
+    static func noVersionText(_ version: SequenceVersion) -> String { version == .clean ? "no clean" : "no pre-master yet" }
 
     /// The gap's text, on the line between this track and the next.
     func gapRect(in row: NSRect) -> NSRect {
-        let cols = SequenceColumns(width: bounds.width)
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
         return NSRect(x: cols.gap.lowerBound, y: row.maxY - 11, width: cols.gap.upperBound - cols.gap.lowerBound, height: 20)
     }
 
@@ -612,6 +818,11 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         lastPlayingRow = state.playingRow
         if let cursor = e.sequenceCursor, cursor != lastCursor, let r = rowRect(cursor) { scrollToVisible(r) }
         lastCursor = e.sequenceCursor
+        if let panel = e.differencePanel, panel != lastPanel {
+            fitSize(to: NSSize(width: bounds.width, height: enclosingScrollView?.contentSize.height ?? bounds.height))
+            if let r = rowRect(panel.entryID) { scrollToVisible(r) }
+        }
+        lastPanel = e.differencePanel
     }
 
     private func currentState() -> DrawnState {
@@ -621,7 +832,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
                           playingRow: playingRow, playheadX: playheadX(), insertion: insertion,
                           loading: doc.sequenceLoading.count, zoom: e.sequenceZoom, matchLoudness: e.matchLoudness,
                           measuring: doc.sequenceMeasuring, measured: doc.sequenceMeasurements.count,
-                          version: e.sequenceVersion, aligning: doc.aligningPair, titleKept: doc.titleKept)
+                          version: e.sequenceVersion, aligning: doc.aligningPair, titleKept: doc.titleKept, panel: e.differencePanel)
     }
 
     /// The playhead's x in its row's waveform, in half points, or -1 outside every track.
@@ -648,8 +859,6 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         dirtyRect.fill()
         let e = editor, doc = e.document
         let playingRow = e.isPlaying || e.playhead > 0 ? e.playingSequenceEntry : nil
-        let issues = e.shownSequenceIssues()
-        let byEntry = Dictionary(grouping: issues.filter { $0.entryID != nil }) { $0.entryID! }
         let gains = e.matchLoudness ? e.shownListeningGains() : [:]
         actionRects = [:]
         var trackIndex = 0
@@ -659,7 +868,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             switch row.kind {
             case let .track(entry):
                 drawTrack(row, entry: entry, alternate: trackIndex % 2 == 0, playing: playingRow == row.itemID,
-                          issues: byEntry[entry.id] ?? [], gain: gains[entry.id])
+                          gain: gains[entry.id])
             case let .side(summary):
                 drawSide(row, summary: summary)
             }
@@ -733,7 +942,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
                                   withAttributes: attrs(Theme.monoDigits(12, weight: over ? .semibold : .regular), over ? Theme.warning : Theme.secondaryText))
     }
 
-    private func drawTrack(_ row: Row, entry: SequenceEntry, alternate: Bool, playing: Bool, issues: [SequenceIssue], gain: Double?) {
+    private func drawTrack(_ row: Row, entry: SequenceEntry, alternate: Bool, playing: Bool, gain: Double?) {
         let r = row.rect
         let id = entry.id
         let doc = editor.document
@@ -751,7 +960,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
             Theme.accent.setStroke()
             NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)).stroke()
         }
-        let cols = SequenceColumns(width: r.width)
+        let cols = SequenceColumns(width: r.width, titleWidth: editor.sequenceTitleWidth)
         let accent = Theme.accent
         let version = editor.shownVersion(entry)
         let file = editor.shownFile(entry)
@@ -762,27 +971,32 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         drawVersions(entry, shown: version, at: NSPoint(x: cols.number.lowerBound, y: r.minY + 31))
 
         let titleWidth = cols.title.upperBound - cols.title.lowerBound
+        let lines = rowLines(entry, number: row.number)
+        let fileAttrs = attrs(.systemFont(ofSize: 13, weight: .medium), Theme.primaryText)
+        let fileName = SequenceChecks.middleTruncated(lines.file) { ($0 as NSString).size(withAttributes: fileAttrs).width <= titleWidth }
+        (fileName as NSString).draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 10, width: titleWidth, height: 18), withAttributes: fileAttrs)
+        // While the title is edited, the field holds only the title; the export name comes back on confirm.
         if editing != .title(id) {
-            let a = attrs(.systemFont(ofSize: 13, weight: .medium), Theme.primaryText, truncate: true)
             var width = titleWidth
-            if Self.titleByHand(entry) {
-                let m = attrs(.systemFont(ofSize: 10), Theme.secondaryText.withAlphaComponent(0.55))
-                let markWidth = (Self.byHandMark as NSString).size(withAttributes: m).width
-                width = min(titleWidth - markWidth - 4, ceil((entry.title as NSString).size(withAttributes: a).width))
-                (Self.byHandMark as NSString).draw(at: NSPoint(x: cols.title.lowerBound + width + 4, y: r.minY + 13), withAttributes: m)
+            let m = attrs(.systemFont(ofSize: 10), Theme.secondaryText.withAlphaComponent(0.55))
+            if lines.byHand { width -= (Self.byHandMark as NSString).size(withAttributes: m).width + 4 }
+            let name = Self.shownExportName(lines.exportName, width: width)
+            var nameAttrs = Self.exportNameAttributes
+            if lines.noVersion { nameAttrs[.foregroundColor] = Theme.warning }
+            (name as NSString).draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 30, width: width, height: 14),
+                                    withAttributes: nameAttrs)
+            if lines.byHand {
+                let x = cols.title.lowerBound + ceil((name as NSString).size(withAttributes: Self.exportNameAttributes).width) + 4
+                (Self.byHandMark as NSString).draw(at: NSPoint(x: x, y: r.minY + 30), withAttributes: m)
             }
-            (entry.title as NSString).draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 10, width: width, height: 18), withAttributes: a)
         }
-        var shown = entry
-        if editing == .title(id), let liveTitle { shown.title = liveTitle }
-        (Self.shownExportName(exportName(shown, number: row.number), width: titleWidth) as NSString)
-            .draw(in: NSRect(x: cols.title.lowerBound, y: r.minY + 30, width: titleWidth, height: 14),
-                  withAttributes: Self.exportNameAttributes)
-        drawStatus(row, entry: entry, file: file, issues: issues, at: NSRect(x: cols.title.lowerBound, y: r.minY + 45, width: titleWidth, height: 14))
+        drawStatus(entry, at: statusOrigin(r), width: titleWidth)
 
         let wave = waveRect(in: r)
         drawWave(row, entry: entry, version: version, wave: wave, playing: playing, missing: missing,
                  handles: selected || hoverRow == id)
+        if !missing { drawDifferenceBars(row, entry) }
+        if let panel = editor.differencePanel, panel.entryID == id { drawDifferencePanel(row, entry, panel) }
 
         let rate = editor.sequenceTimeline.rate
         let mono = attrs(Theme.monoDigits(12), Theme.primaryText)
@@ -848,28 +1062,95 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
     }
 
+    private var issuesCache: (key: [Int], byEntry: [UUID: [SequenceIssue]])?
+
+    /// The checks' findings by row, worked out again when the document, the switch or a measurement changes.
+    private var issuesByEntry: [UUID: [SequenceIssue]] {
+        let doc = editor.document
+        let key = [doc.revision, SequenceVersion.allCases.firstIndex(of: editor.sequenceVersion) ?? 0, doc.sequenceMeasurements.count,
+                   editor.matchLoudness ? 1 : 0]
+        if let c = issuesCache, c.key == key { return c.byEntry }
+        let byEntry = Dictionary(grouping: editor.shownSequenceIssues().filter { $0.entryID != nil }) { $0.entryID! }
+        issuesCache = (key, byEntry)
+        return byEntry
+    }
+
     /// The version whose offset the status line shows: the clean version with the switch on Clean, else the pre-master.
     private var focusVersion: SequenceVersion { editor.sequenceVersion == .clean ? .clean : .premaster }
 
-    /// How a row's pre-master and clean version stand, for its status line, and the buttons it offers. With the switch
-    /// on a version the row does not play, it first says in orange what it plays instead. Problems of either version
-    /// show; the offset only of the one in focus.
-    private func premasterParts(_ entry: SequenceEntry) -> (parts: [(String, NSColor)], actions: [RowAction]) {
-        var parts: [(String, NSColor)] = [], actions: [RowAction] = []
+    /// One line of a row's status: the general one (the file, checks, the note; cut at its end), or one version's
+    /// after its badge letter.
+    struct StatusLine {
+        var badge: SequenceVersion?
+        /// Wordings from the longest to the shortest. The first that fits beside the buttons shows; the shortest
+        /// wraps onto more lines rather than cut a time.
+        var wordings: [[(String, NSColor)]]
+        var actions: [RowAction]
+        /// The whole text, for the buttons' tooltips.
+        var full: String
+        /// The row's own line (title kept, file missing, warnings): cut at its end rather than wrapped.
+        var general = false
+
+        var hasProblem: Bool { !actions.isEmpty || wordings.first?.contains { $0.1 != Theme.secondaryText } == true }
+    }
+
+    /// A status line placed in the TRACK column: `lines` lines high from `y` (from the top of the status).
+    struct PlacedStatusLine {
+        var line: StatusLine
+        var text: NSAttributedString
+        var y: CGFloat
+        var lines: Int
+        var textRect: NSRect
+        var buttons: [(rect: NSRect, action: RowAction)]
+    }
+
+    static let statusTop: CGFloat = 45
+    static let statusLineHeight: CGFloat = 14
+    private static let statusFont = NSFont.systemFont(ofSize: 10, weight: .medium)
+    private static let badgeWidth: CGFloat = 14
+    private static let statusTextLineHeight = NSLayoutManager().defaultLineHeight(for: statusFont)
+
+    /// What the row's status says: the general line, then one line per version that has something to say (the one
+    /// in focus always, the other one with a problem).
+    func statusLines(_ entry: SequenceEntry) -> [StatusLine] {
+        var parts: [(String, NSColor)] = []
+        var actions: [RowAction] = []
+        if editor.document.titleKept.contains(entry.id) { parts.append(("Title kept: entered by hand", Theme.secondaryText)) }
+        switch editor.fileState(entry) {
+        case .missing:
+            parts.append(("File missing", Theme.red))
+            actions.append(.locate(.master))
+        case let .changed(now):
+            parts.append(("File changed, now \(SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1)))", Theme.warning))
+        default:
+            break
+        }
         var skip: SequenceVersion?
         if let fallback = fallbackParts(entry) {
-            parts = fallback.parts
-            actions = fallback.actions
+            parts += fallback.parts
+            actions += fallback.actions
             if fallback.done { skip = editor.sequenceVersion }
         }
-        for v in [focusVersion, focusVersion == .clean ? .premaster : .clean] where v != skip && entry.source(v) != nil {
-            let p = versionParts(entry, v)
-            let problem = !p.actions.isEmpty || p.parts.contains { $0.1 != Theme.secondaryText }
-            guard v == focusVersion || problem else { continue }
-            parts += p.parts
-            actions += p.actions
+        for issue in issuesByEntry[entry.id] ?? [] {
+            switch issue.kind {
+            case .missingFile, .changedSinceListened: continue
+            default: parts.append((issue.detail, Theme.warning))
+            }
         }
-        return (parts, actions)
+        var versions: [StatusLine] = []
+        if skip == nil, let shared = editor.document.sharedDifference(entry) {
+            versions.append(sharedLine(shared.premaster, confirmed: shared.premaster.confirmed && shared.clean.confirmed))
+        } else {
+            for v in [focusVersion, focusVersion == .clean ? .premaster : .clean] where v != skip && entry.source(v) != nil {
+                guard let line = versionLine(entry, v), v == focusVersion || line.hasProblem else { continue }
+                versions.append(line)
+            }
+        }
+        let warned = parts.contains { $0.1 != Theme.secondaryText } || versions.contains { $0.hasProblem }
+        if !entry.note.isEmpty, !warned { parts.append((entry.note, Theme.secondaryText)) }
+        let general = parts.isEmpty && actions.isEmpty ? []
+            : [StatusLine(badge: nil, wordings: [parts], actions: actions, full: parts.map(\.0).joined(separator: " · "), general: true)]
+        return general + versions
     }
 
     /// What the row says when the switch is on a version it does not play: "Plays master: no pre-master", "Plays
@@ -890,107 +1171,207 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         }
     }
 
-    /// The status of one version: the pre-master's words as before, the clean version's named.
-    private func versionParts(_ entry: SequenceEntry, _ version: SequenceVersion) -> (parts: [(String, NSColor)], actions: [RowAction]) {
-        let doc = editor.document
-        let pre = version == .premaster
-        let name = version.word
-        func offsetText(_ offset: Double, _ byHand: Bool) -> String {
-            String(format: "%@ %+.3f s", name, offset) + (byHand ? " (set by hand)" : "")
+    /// The pre-master and the clean differ from the master alike: said once, with one Go To and one Confirm.
+    private func sharedLine(_ d: PremasterDifference, confirmed: Bool) -> StatusLine {
+        let short = d.text.replacingOccurrences(of: "from ", with: "")
+        let wordings: [[(String, NSColor)]]
+        if confirmed {
+            let q = Theme.secondaryText
+            wordings = [[("P and C both differ \(d.text), confirmed", q)], [("P, C differ \(short), confirmed", q)], [("P, C \(short), confirmed", q)]]
+        } else {
+            let w = Theme.warning
+            wordings = [[("P and C both differ \(d.text). The master may be the odd one.", w)], [("P and C both differ \(d.text)", w)],
+                        [("P, C differ \(short)", w)]]
         }
-        var parts: [(String, NSColor)] = []
+        return StatusLine(badge: nil, wordings: wordings, actions: confirmed ? [.goToBoth] : [.goToBoth, .confirmBoth],
+                          full: (wordings.first ?? []).map(\.0).joined())
+    }
+
+    /// One version's line, after its badge: how its offset stands and what differs from the master, from the full
+    /// words to the fewest. A time range is in every wording whole.
+    private func versionLine(_ entry: SequenceEntry, _ version: SequenceVersion) -> StatusLine? {
+        let doc = editor.document
+        let w = Theme.warning, quiet = Theme.secondaryText
+        var wordings: [[(String, NSColor)]] = []
+        var actions: [RowAction] = []
+        func offset(_ o: Double, _ byHand: Bool, short: Bool) -> String {
+            String(format: short ? "%+.3f s" : "offset %+.3f s", o) + (byHand ? (short ? ", by hand" : " (set by hand)") : "")
+        }
         switch doc.premasterStatus(entry, version) {
         case .none:
-            break
+            return nil
         case .missing:
-            parts.append(("\(version.title) missing", Theme.red))
-            return (parts, [.locate(version)])
+            wordings = [[("missing", Theme.red)]]
+            actions = [.locate(version)]
         case .aligning:
-            parts.append(("Aligning \(name)…", Theme.secondaryText))
+            wordings = [[("aligning…", quiet)]]
         case .notAligned:
-            parts.append((pre ? "Not aligned" : "Clean not aligned", Theme.warning))
-            return (parts, [.align(version)])
+            wordings = [[("not aligned", w)]]
+            actions = [.align(version)]
         case .check:
-            parts.append((pre ? "File changed, check alignment" : "Clean file changed, check alignment", Theme.warning))
-            return (parts, [.confirm(version), .align(version)])
-        case let .closeCall(offset, other):
-            parts.append((pre ? "Check alignment: two positions fit almost equally" : "Check clean alignment: two positions fit almost equally",
-                          Theme.warning))
-            parts.append((String(format: "%+.3f s (plays) or %+.3f s", offset, other), Theme.warning))
-            return (parts, [.confirm(version), .align(version)])
-        case let .aligned(offset, byHand):
+            wordings = [[("file changed, check alignment", w)], [("changed, check alignment", w)]]
+            actions = [.confirm(version), .align(version)]
+        case let .closeCall(o, other):
+            let both = String(format: "%+.3f s (plays) or %+.3f s", o, other)
+            wordings = [[("two positions fit almost equally: \(both)", w)], [("two fits: \(both)", w)], [(both, w)]]
+            actions = [.confirm(version), .align(version)]
+        case let .aligned(o, byHand):
+            var changed: [[(String, NSColor)]] = [[]]
             if case let .changed(now) = doc.fileState(entry, version) {
-                parts.append(("\(version.title) changed, now \(SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1)))", Theme.warning))
+                let length = SequenceView.clock(now.frameCount, rate: max(now.sampleRate, 1))
+                changed = [[("changed, now \(length)", w)], [("now \(length)", w)]]
             }
             switch doc.premasterDifference(entry, version) {
             case let .differs(d)? where !d.confirmed:
-                return (parts + [(pre ? d.warning : "clean " + d.warning, Theme.warning)], [.goToDifference(version), .confirmDifference(version)])
+                let short = d.text.replacingOccurrences(of: "from ", with: "")
+                wordings = [[("differs from the master \(d.place)" + (d.toEnd ? ". Probably a different edit." : ""), w)],
+                            [("differs from the master \(d.place)", w)], [("differs \(short)", w)]]
+                actions = [.goToDifference(version), .confirmDifference(version)]
             case let .differs(d)?:
-                parts.append((offsetText(offset, byHand), Theme.secondaryText))
-                parts.append(("difference \(d.place), confirmed", Theme.secondaryText))
-                return (parts, [.goToDifference(version)])
+                let short = d.text.replacingOccurrences(of: "from ", with: "")
+                wordings = [[("difference \(d.text), confirmed", quiet)], [("difference \(short), confirmed", quiet)],
+                            [("\(short), confirmed", quiet)]]
+                actions = [.goToDifference(version)]
             case .checking?:
-                parts.append((offsetText(offset, byHand), Theme.secondaryText))
-                parts.append(("checking against the master…", Theme.secondaryText))
+                wordings = [[(offset(o, byHand, short: false), quiet), ("checking against the master…", quiet)],
+                            [(offset(o, byHand, short: true), quiet), ("checking…", quiet)]]
             case .failed?:
-                parts.append((pre ? "Could not check against the master" : "Could not check the clean against the master", Theme.warning))
+                wordings = [[("could not check against the master", w)], [("could not check", w)]]
             case .clean?, nil:
-                parts.append((offsetText(offset, byHand), Theme.secondaryText))
+                wordings = [[(offset(o, byHand, short: false), quiet)], [(offset(o, byHand, short: true), quiet)]]
             }
+            // The file's change first, its wordings shortened along with the rest.
+            wordings = wordings.indices.map { i in changed[min(i, changed.count - 1)] + wordings[i] }
         }
-        return (parts, [])
+        let full = "\(version.title) " + (wordings.first ?? []).map(\.0).joined(separator: " · ")
+        return StatusLine(badge: version, wordings: wordings, actions: actions, full: full)
     }
 
-    /// One line under the export name: file problems first, then check warnings, the pre-master, then the note.
-    private func drawStatus(_ row: Row, entry: SequenceEntry, file: SequenceFile, issues: [SequenceIssue], at rect: NSRect) {
-        let state = editor.fileState(entry)
-        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        var parts: [(String, NSColor)] = []
-        var actions: [RowAction] = []
-        // Said once, after a Replace File, so first: the rest of the line may be cut.
-        if editor.document.titleKept.contains(entry.id) { parts.append(("Title kept: entered by hand", Theme.secondaryText)) }
-        switch state {
-        case .missing:
-            parts.append(("File missing", Theme.red))
-            actions.append(.locate(.master))
-        case let .changed(now):
-            let rate = max(now.sampleRate, 1)
-            parts.append(("File changed, now \(SequenceView.clock(now.frameCount, rate: rate))", Theme.warning))
-        default:
-            break
-        }
-        let pre = premasterParts(entry)
-        actions += pre.actions
-        parts += pre.parts
-        for issue in issues {
-            switch issue.kind {
-            case .missingFile, .changedSinceListened: continue
-            default: parts.append((issue.detail, Theme.warning))
-            }
-        }
-        if !entry.note.isEmpty, !parts.contains(where: { $0.1 != Theme.secondaryText }) { parts.append((entry.note, Theme.secondaryText)) }
-        guard !parts.isEmpty || !actions.isEmpty else { return }
+    /// Joins parts with " · ".
+    private func statusText(_ parts: [(String, NSColor)]) -> NSMutableAttributedString {
         let text = NSMutableAttributedString()
         for (i, part) in parts.enumerated() {
-            if i > 0 { text.append(NSAttributedString(string: " · ", attributes: attrs(font, Theme.secondaryText))) }
-            text.append(NSAttributedString(string: part.0, attributes: attrs(font, part.1)))
+            if i > 0 { text.append(NSAttributedString(string: " · ", attributes: attrs(Self.statusFont, Theme.secondaryText))) }
+            text.append(NSAttributedString(string: part.0, attributes: attrs(Self.statusFont, part.1)))
         }
-        var r = rect
+        return text
+    }
+
+    /// The status lines placed in a column `width` wide: buttons at the right of their line, the version's badge at
+    /// its left, the longest wording that fits between them (the general line is cut at its end instead).
+    func placeStatus(_ lines: [StatusLine], width: CGFloat) -> [PlacedStatusLine] {
+        var out: [PlacedStatusLine] = []
+        var y: CGFloat = 0
+        for line in lines {
+            var right = width
+            var buttons: [(rect: NSRect, action: RowAction)] = []
+            for action in line.actions.reversed() {
+                let l = NSAttributedString(string: action.title, attributes: attrs(.systemFont(ofSize: 10, weight: .semibold), Theme.accent))
+                let lw = l.size().width + 10
+                buttons.insert((NSRect(x: right - lw, y: y - 1, width: lw, height: 15), action), at: 0)
+                right -= lw + 4
+            }
+            let left: CGFloat = line.badge == nil ? 0 : Self.badgeWidth + 4
+            let room = max(20, right - left)
+            var text = statusText(line.wordings.last ?? [])
+            var count = 1
+            if line.general {
+                text = statusText(line.wordings.first ?? [])
+                let style = NSMutableParagraphStyle()
+                style.lineBreakMode = .byTruncatingTail
+                text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+            } else if let fits = line.wordings.first(where: { statusText($0).size().width <= room }) {
+                text = statusText(fits)
+            } else {
+                // Too narrow beside the buttons: the words take the whole line, the buttons go on the next one.
+                let full = max(20, width - left)
+                let words = line.wordings.first(where: { statusText($0).size().width <= full }) ?? line.wordings.last ?? []
+                text = statusText(words)
+                let h = text.boundingRect(with: NSSize(width: full, height: 1000), options: [.usesLineFragmentOrigin]).height
+                count = max(1, Int((h / Self.statusTextLineHeight).rounded()))
+                let rect = NSRect(x: left, y: y, width: full, height: CGFloat(count) * Self.statusLineHeight)
+                if !buttons.isEmpty {
+                    for i in buttons.indices { buttons[i].rect.origin.y += CGFloat(count) * Self.statusLineHeight }
+                    count += 1
+                }
+                out.append(PlacedStatusLine(line: line, text: text, y: y, lines: count, textRect: rect, buttons: buttons))
+                y += CGFloat(count) * Self.statusLineHeight
+                continue
+            }
+            let rect = NSRect(x: left, y: y, width: room, height: CGFloat(count) * Self.statusLineHeight)
+            out.append(PlacedStatusLine(line: line, text: text, y: y, lines: count, textRect: rect, buttons: buttons))
+            y += CGFloat(count) * Self.statusLineHeight
+        }
+        return out
+    }
+
+    /// How many status lines the row takes, at least one.
+    func statusLineCount(_ entry: SequenceEntry, width: CGFloat) -> Int {
+        max(1, placeStatus(statusLines(entry), width: width).reduce(0) { $0 + $1.lines })
+    }
+
+    /// The status lines under the export name, placed from `origin`.
+    private func drawStatus(_ entry: SequenceEntry, at origin: NSPoint, width: CGFloat) {
         actionRects[entry.id] = []
-        for action in actions.reversed() {
-            let l = NSAttributedString(string: action.title, attributes: attrs(.systemFont(ofSize: 10, weight: .semibold), Theme.accent))
-            let lw = l.size().width + 10
-            let lr = NSRect(x: r.maxX - lw, y: r.minY - 1, width: lw, height: 15)
-            Theme.accent.withAlphaComponent(0.18).setFill()
-            NSBezierPath(roundedRect: lr, xRadius: 3, yRadius: 3).fill()
-            l.draw(at: NSPoint(x: lr.minX + 5, y: lr.minY + 1))
-            actionRects[entry.id, default: []].append((lr, action))
-            r.size.width -= lw + 4
+        for placed in placeStatus(statusLines(entry), width: width) {
+            if let v = placed.line.badge {
+                let letter = v == .premaster ? "P" : "C"
+                let a = attrs(.systemFont(ofSize: 9, weight: .bold), Theme.secondaryText)
+                let b = NSRect(x: origin.x, y: origin.y + placed.y, width: Self.badgeWidth, height: 12)
+                Theme.secondaryText.withAlphaComponent(0.6).setStroke()
+                NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2).stroke()
+                let size = (letter as NSString).size(withAttributes: a)
+                (letter as NSString).draw(at: NSPoint(x: b.midX - size.width / 2, y: b.midY - size.height / 2), withAttributes: a)
+            }
+            for (rect, action) in placed.buttons {
+                let lr = rect.offsetBy(dx: origin.x, dy: origin.y)
+                let l = NSAttributedString(string: action.title, attributes: attrs(.systemFont(ofSize: 10, weight: .semibold), Theme.accent))
+                Theme.accent.withAlphaComponent(0.18).setFill()
+                NSBezierPath(roundedRect: lr, xRadius: 3, yRadius: 3).fill()
+                l.draw(at: NSPoint(x: lr.minX + 5, y: lr.minY + 1))
+                actionRects[entry.id, default: []].append((lr, action))
+            }
+            var options: NSString.DrawingOptions = [.usesLineFragmentOrigin]
+            if placed.line.general { options.insert(.truncatesLastVisibleLine) }
+            placed.text.draw(with: placed.textRect.offsetBy(dx: origin.x, dy: origin.y), options: options)
         }
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        text.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    /// A button's tooltip: what it does, for which version, and the line's whole text.
+    static func buttonToolTip(_ action: RowAction, line: StatusLine) -> String {
+        switch action {
+        case let .goToDifference(v): return "Go to where the \(v.word) differs: \(line.full)\n\(Self.comparedText)"
+        case let .confirmDifference(v): return "Confirm the \(v.word)'s difference as meant: \(line.full)\n\(Self.comparedText)"
+        case .goToBoth: return "Go to where the pre-master and the clean differ: \(line.full)\n\(Self.comparedText)"
+        case .confirmBoth: return "Confirm the pre-master's and the clean's difference as meant, both at once: \(line.full)\n\(Self.comparedText)"
+        case let .replace(v): return "Replace the \(v.word) with another file…"
+        case .closeDifference: return "Close the difference view (Escape)"
+        case let .showDifference(versions, _): return "Show the difference of the \(versions.map(\.word).joined(separator: " and the "))"
+        case let .confirm(v): return "Confirm the \(v.word)'s offset: \(line.full)"
+        case let .align(v): return "Align the \(v.word)…: \(line.full)"
+        case let .locate(v): return "Locate the \(v.word)…: \(line.full)"
+        }
+    }
+
+    /// The button of the row's status at `p`, with its tooltip.
+    func statusButton(at p: NSPoint) -> (action: RowAction, toolTip: String)? {
+        guard let row = row(at: p), let entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return nil }
+        let origin = statusOrigin(row.rect)
+        for placed in placeStatus(statusLines(entry), width: titleColumnWidth) {
+            for b in placed.buttons where b.rect.offsetBy(dx: origin.x, dy: origin.y).contains(p) {
+                return (b.action, Self.buttonToolTip(b.action, line: placed.line))
+            }
+        }
+        return nil
+    }
+
+    var titleColumnWidth: CGFloat {
+        let cols = SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth)
+        return cols.title.upperBound - cols.title.lowerBound
+    }
+
+    func statusOrigin(_ row: NSRect) -> NSPoint {
+        NSPoint(x: SequenceColumns(width: bounds.width, titleWidth: editor.sequenceTitleWidth).title.lowerBound, y: row.minY + Self.statusTop)
     }
 
     private func drawRight(_ text: String, in col: ClosedRange<CGFloat>, y: CGFloat, attrs: [NSAttributedString.Key: Any]) {
@@ -999,7 +1380,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
     }
 
     /// The export name under a track's title, with the title as typed while it is being edited (a cleared title
-    /// as the file's, which is what it becomes).
+    /// as the file's, which is what it becomes); nil when the row has no file of the version on the switch.
     func exportName(for id: UUID) -> String? {
         guard let row = rows.first(where: { $0.itemID == id }), var entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return nil }
         if editing == .title(id), let liveTitle {
@@ -1009,12 +1390,16 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         return exportName(entry, number: row.number)
     }
 
-    /// The file name the export writes for this track, with the export's track pattern.
-    private func exportName(_ entry: SequenceEntry, number: String) -> String {
-        let s = editor.sequence, options = PremasterOptions.remembered
+    /// The file name the export writes for this track's version on the switch, with the export's track pattern: on
+    /// Master the reference master's name beside a pre-master, else the pre-master name it is exported under; nil
+    /// on Pre-master or Clean for a row without that version.
+    private func exportName(_ entry: SequenceEntry, number: String) -> String? {
+        let s = editor.sequence, options = PremasterOptions.remembered, version = editor.sequenceVersion
+        guard version == .master || entry.source(version) != nil else { return nil }
         let nr = options.numberBySide ? number : (s.numbers(bySide: false)[entry.id] ?? number)
-        return PremasterNaming.name(options.trackPattern, nr: nr, artist: s.artist, album: s.album,
-                                    title: entry.title, side: s.sideLetters[entry.id] ?? "") + ".wav"
+        return PremasterNaming.name(options.trackPattern, version: version, reference: version == .master && entry.premaster != nil,
+                                    nr: nr, artist: s.artist, album: s.album, title: entry.title,
+                                    side: s.sideLetters[entry.id] ?? "") + ".wav"
     }
 
     /// The whole file's waveform (or 15 s of it when zoomed); what the trims leave out is dimmed. Fade curves over it,
@@ -1028,6 +1413,317 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
 
     private func waveFile(_ entry: SequenceEntry, _ version: SequenceVersion) -> SequenceFile? {
         version == .master ? editor.document.currentFile(entry) : editor.document.take(entry, version)?.file
+    }
+
+    // MARK: Differing spans and the difference view
+
+    /// A differing span marked on the row's waveform.
+    struct DifferenceBar: Equatable {
+        /// The versions the finding is about: one, or the pre-master and the clean when they differ alike.
+        var versions: [SequenceVersion]
+        var span: Int
+        /// Master seconds.
+        var start: Double
+        var end: Double
+        /// 0 along the top edge, 1 just under it (on Master, the clean's under the pre-master's).
+        var lane: Int
+        var confirmed: Bool
+    }
+
+    /// The spans the row marks: those of the version on the switch, on Master those of both.
+    func differenceBars(_ entry: SequenceEntry) -> [DifferenceBar] {
+        let doc = editor.document
+        let position = editor.sequenceVersion
+        let versions: [SequenceVersion] = position == .master ? [.premaster, .clean]
+            : editor.shownVersion(entry) == .master ? [] : [editor.shownVersion(entry)]
+        guard !versions.isEmpty else { return [] }
+        if let shared = doc.sharedDifference(entry) {
+            let confirmed = shared.premaster.confirmed && shared.clean.confirmed
+            return shared.premaster.spans.enumerated().map {
+                DifferenceBar(versions: [.premaster, .clean], span: $0.offset, start: $0.element.start, end: $0.element.end, lane: 0, confirmed: confirmed)
+            }
+        }
+        var out: [DifferenceBar] = []
+        var lane = 0
+        for v in versions {
+            guard case let .differs(d)? = doc.premasterDifference(entry, v) else { continue }
+            out += d.spans.enumerated().map {
+                DifferenceBar(versions: [v], span: $0.offset, start: $0.element.start, end: $0.element.end, lane: lane, confirmed: d.confirmed)
+            }
+            lane += 1
+        }
+        return out
+    }
+
+    /// Each bar where it is drawn (`bar`) and where a click or the pointer finds it (`rect`, a little taller).
+    func placedBars(_ row: Row, _ entry: SequenceEntry) -> [(bar: DifferenceBar, drawn: NSRect, rect: NSRect)] {
+        guard row.slot != nil else { return [] }
+        let wave = waveRect(in: row.rect), w = window(for: row), rate = editor.sequenceTimeline.rate
+        return differenceBars(entry).compactMap { bar in
+            let a = max(wave.minX, x(Int64(bar.start * rate), window: w, in: wave))
+            let b = min(wave.maxX, x(Int64(bar.end * rate), window: w, in: wave))
+            guard b > a else { return nil }
+            let drawn = NSRect(x: a, y: wave.minY + 1 + CGFloat(bar.lane) * 4, width: max(2, b - a), height: 3)
+            return (bar, drawn, drawn.insetBy(dx: 0, dy: -2))
+        }
+    }
+
+    private func drawDifferenceBars(_ row: Row, _ entry: SequenceEntry) {
+        for placed in placedBars(row, entry) {
+            (placed.bar.confirmed ? Theme.secondaryText.withAlphaComponent(0.8) : Theme.warning).setFill()
+            NSBezierPath(roundedRect: placed.drawn, xRadius: 1, yRadius: 1).fill()
+        }
+    }
+
+    private func versionNames(_ versions: [SequenceVersion]) -> String {
+        versions.count > 1 ? "Pre-master and clean" : versions.first?.title ?? ""
+    }
+
+    private func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+
+    /// A bar's tooltip, or the difference view's.
+    func differenceToolTip(at p: NSPoint) -> String? {
+        guard let row = row(at: p), let entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return nil }
+        if let placed = placedBars(row, entry).first(where: { $0.rect.contains(p) }) {
+            let b = placed.bar
+            return "\(versionNames(b.versions)) differ\(b.versions.count > 1 ? "" : "s") \(clock(b.start))–\(clock(b.end))"
+                + (b.confirmed ? ", confirmed" : "") + ". Click to see the difference.\n\(Self.comparedText)"
+        }
+        if let panel = editor.differencePanel, panel.entryID == entry.id, let rect = panelRect(row), rect.contains(p) {
+            return "Click a waveform to move the playhead there. Space plays, 1, 2 and 3 switch, Escape closes.\n\(Self.comparedText)"
+        }
+        return nil
+    }
+
+    static let panelLaneHeight: CGFloat = 50
+    static let panelNumbersHeight: CGFloat = 104
+    static let panelSeconds = 3.0
+
+    func panelHeight(_ panel: EditorController.DifferencePanel) -> CGFloat {
+        let lanes = CGFloat(panel.versions.count + 1)
+        return 6 + 24 + lanes * (Self.panelLaneHeight + 4) + 8 + CGFloat(panel.versions.count) * Self.panelNumbersHeight + 30 + 14
+    }
+
+    /// The difference view under its row.
+    func panelRect(_ row: Row) -> NSRect? {
+        guard let panel = editor.differencePanel, panel.entryID == row.itemID else { return nil }
+        let h = panelHeight(panel)
+        // Clear of the gap's text on the row's bottom edge.
+        return NSRect(x: SequenceColumns.padding, y: row.rect.maxY - h, width: row.rect.width - 2 * SequenceColumns.padding, height: h - 14)
+    }
+
+    /// The span shown, in master frames: the differing span with `panelSeconds` either side.
+    func panelWindow(_ row: Row) -> ClosedRange<Int64>? {
+        guard let panel = editor.differencePanel, let entry = row.entry.flatMap({ editor.sequence.entry($0.id) }),
+              let v = panel.versions.first, case let .differs(d)? = editor.document.premasterDifference(entry, v),
+              d.spans.indices.contains(panel.span) else { return nil }
+        let rate = editor.sequenceTimeline.rate, span = d.spans[panel.span]
+        let lo = Int64(((span.start - Self.panelSeconds) * rate).rounded()), hi = Int64(((span.end + Self.panelSeconds) * rate).rounded())
+        return lo...max(hi, lo + 1)
+    }
+
+    /// The panel's lanes: the master on top, then each version; each lane's rect and the frames it shows (its own
+    /// file's, at the playback rate: the master's window moved by the version's offset).
+    func panelLanes(_ row: Row) -> [(version: SequenceVersion, rect: NSRect, window: ClosedRange<Int64>)] {
+        guard let panel = editor.differencePanel, let rect = panelRect(row), let w = panelWindow(row),
+              let entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return [] }
+        var y = rect.minY + 30
+        return ([SequenceVersion.master] + panel.versions).map { v in
+            let s = v == .master ? 0 : shift(entry, v)
+            defer { y += Self.panelLaneHeight + 4 }
+            return (v, NSRect(x: rect.minX + 96, y: y, width: rect.width - 106, height: Self.panelLaneHeight), (w.lowerBound + s)...(w.upperBound + s))
+        }
+    }
+
+    /// The master frame under `p` in the panel's lanes.
+    func panelFrame(at p: NSPoint, row: Row) -> Int64? {
+        guard let lane = panelLanes(row).first(where: { $0.rect.insetBy(dx: 0, dy: -2).contains(p) }), let w = panelWindow(row) else { return nil }
+        let t = Double((p.x - lane.rect.minX) / max(lane.rect.width, 1))
+        return w.lowerBound + Int64(t * Double(w.upperBound - w.lowerBound))
+    }
+
+    /// A file's lowest and highest sample per column over `w` (its frames at the playback rate).
+    private func lanePeaks(_ file: SequenceFile, window w: ClosedRange<Int64>, columns: Int) -> (lo: [Float], hi: [Float])? {
+        guard let peaks = editor.document.sequenceSources[file.versionID]?.peaks, peaks.frameCount > 0, columns > 0 else { return nil }
+        let fpc = Double(w.upperBound - w.lowerBound) / Double(columns)
+        let level = peaks.levelIndex(framesPerColumn: fpc) ?? 0
+        var mins = [Float](repeating: 0, count: columns), maxs = [Float](repeating: 0, count: columns)
+        var lo = [Float](repeating: .greatestFiniteMagnitude, count: columns), hi = [Float](repeating: -.greatestFiniteMagnitude, count: columns)
+        for c in 0..<peaks.channelCount {
+            peaks.columns(start: Double(w.lowerBound), framesPerColumn: fpc, count: columns, channel: c, level: level, mins: &mins, maxs: &maxs)
+            for i in 0..<columns where mins[i] <= maxs[i] {
+                lo[i] = min(lo[i], mins[i])
+                hi[i] = max(hi[i], maxs[i])
+            }
+        }
+        return (lo, hi)
+    }
+
+    /// Peaks as a filled waveform, `gain` times as tall.
+    private func lanePath(_ lo: [Float], _ hi: [Float], size: CGSize, gain: Float) -> CGPath {
+        let mid = size.height / 2
+        let path = CGMutablePath()
+        for i in 0..<min(lo.count, Int(size.width)) where lo[i] <= hi[i] {
+            let top = mid - CGFloat(min(hi[i] * gain, 1)) * mid * 0.95, bottom = mid - CGFloat(max(lo[i] * gain, -1)) * mid * 0.95
+            path.addRect(CGRect(x: CGFloat(i), y: top, width: 1, height: max(0.5, bottom - top)))
+        }
+        return path
+    }
+
+    /// Each lane's loudest column against the master's: how far (in columns) the version's waveform sits from the
+    /// master's where they line up best, for the self-test. 0: the same moment at the same x.
+    func panelColumnShifts(_ row: Row) -> [(version: SequenceVersion, shift: Int)] {
+        guard let entry = row.entry.flatMap({ editor.sequence.entry($0.id) }) else { return [] }
+        let lanes = panelLanes(row)
+        func envelope(_ lane: (version: SequenceVersion, rect: NSRect, window: ClosedRange<Int64>)) -> [Float] {
+            guard let file = lane.version == .master ? editor.document.currentFile(entry) : waveFile(entry, lane.version),
+                  let peaks = editor.document.sequenceSources[file.versionID]?.peaks else { return [] }
+            let columns = Int(lane.rect.width), fpc = Double(lane.window.upperBound - lane.window.lowerBound) / Double(max(columns, 1))
+            var mins = [Float](repeating: 0, count: columns), maxs = [Float](repeating: 0, count: columns)
+            peaks.columns(start: Double(lane.window.lowerBound), framesPerColumn: fpc, count: columns, channel: 0,
+                          level: peaks.levelIndex(framesPerColumn: fpc) ?? 0, mins: &mins, maxs: &maxs)
+            return (0..<columns).map { mins[$0] <= maxs[$0] ? maxs[$0] - mins[$0] : 0 }
+        }
+        guard let master = lanes.first.map(envelope), !master.isEmpty else { return [] }
+        return lanes.dropFirst().map { lane in
+            let v = envelope(lane)
+            var best = 0, bestR = -Double.infinity
+            for lag in -20...20 {
+                var s = 0.0
+                for i in 0..<min(master.count, v.count) where i + lag >= 0 && i + lag < v.count { s += Double(master[i] * v[i + lag]) }
+                if s > bestR { bestR = s; best = lag }
+            }
+            return (lane.version, best)
+        }
+    }
+
+    private func drawDifferencePanel(_ row: Row, _ entry: SequenceEntry, _ panel: EditorController.DifferencePanel) {
+        guard let rect = panelRect(row), let w = panelWindow(row), let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let doc = editor.document, rate = editor.sequenceTimeline.rate
+        Theme.chrome.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+        Theme.separator.setStroke()
+        NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5).stroke()
+        guard case let .differs(d)? = doc.premasterDifference(entry, panel.versions[0]), d.spans.indices.contains(panel.span) else { return }
+        let span = d.spans[panel.span]
+        let toEnd = d.toEnd && panel.span == d.spans.count - 1
+        let names = panel.versions.count > 1 ? "Pre-master and clean" : panel.versions[0].title
+        let head = "\(names) against the master, \(toEnd ? "from \(clock(span.start)) to the end" : "\(clock(span.start))–\(clock(span.end))"), "
+            + "\(Int(Self.panelSeconds)) s either side. The versions are level-matched for the picture."
+        (head as NSString).draw(in: NSRect(x: rect.minX + 10, y: rect.minY + 8, width: rect.width - 20, height: 16),
+                                withAttributes: attrs(.systemFont(ofSize: 11, weight: .semibold), Theme.primaryText, truncate: true))
+
+        // The lanes, the differing stretch shaded, the playhead through all of them.
+        let lanes = panelLanes(row)
+        let explanations = panel.versions.map { doc.explanation(entry, $0, span: panel.span) }
+        func laneX(_ frame: Int64, _ lane: NSRect) -> CGFloat {
+            lane.minX + lane.width * CGFloat(Double(frame - w.lowerBound) / Double(max(w.upperBound - w.lowerBound, 1)))
+        }
+        // Level-matched (the versions brought to the master's loudness), then all scaled alike so the tallest fits.
+        let gains = lanes.indices.map { $0 == 0 ? Float(1) : Float(pow(10, (explanations[$0 - 1]?.versionGain ?? 0) / 20)) }
+        let peaks = lanes.map { lane -> (lo: [Float], hi: [Float])? in
+            let file = lane.version == .master ? doc.currentFile(entry) : waveFile(entry, lane.version)
+            return file.flatMap { lanePeaks($0, window: lane.window, columns: Int(lane.rect.width)) }
+        }
+        var tall: [Float] = []
+        for (i, p) in peaks.enumerated() {
+            guard let p else { continue }
+            var heights = zip(p.lo, p.hi).compactMap { $0 <= $1 ? max(abs($0), abs($1)) * gains[i] : nil }
+            heights.sort()
+            if !heights.isEmpty { tall.append(heights[Int(Double(heights.count - 1) * 0.98)]) }
+        }
+        let fit = 1 / max(tall.max() ?? 1, 1e-3)
+        for (i, lane) in lanes.enumerated() {
+            let label = lane.version.title
+            (label as NSString).draw(at: NSPoint(x: rect.minX + 10, y: lane.rect.midY - 7),
+                                     withAttributes: attrs(.systemFont(ofSize: 11, weight: .medium), lane.version == .master ? Theme.primaryText : Theme.accent))
+            Theme.control.setFill()
+            NSBezierPath(roundedRect: lane.rect, xRadius: 3, yRadius: 3).fill()
+            let a = laneX(Int64(span.start * rate), lane.rect), b = laneX(Int64(span.end * rate), lane.rect)
+            Theme.warning.withAlphaComponent(0.16).setFill()
+            NSRect(x: a, y: lane.rect.minY, width: max(1, b - a), height: lane.rect.height).intersection(lane.rect).fill()
+            if let p = peaks[i] {
+                let path = lanePath(p.lo, p.hi, size: lane.rect.size, gain: gains[i] * fit)
+                ctx.saveGState()
+                ctx.clip(to: lane.rect)
+                ctx.translateBy(x: lane.rect.minX, y: lane.rect.minY)
+                ctx.addPath(path)
+                ctx.setFillColor((lane.version == .master ? NSColor(white: 1, alpha: 0.6) : Theme.accent.blended(withFraction: 0.35, of: .white) ?? Theme.accent).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
+        }
+        if let slot = row.slot, editor.playhead >= slot.position, editor.playhead < slot.end, let first = lanes.first, let last = lanes.last {
+            let f = slot.sourceIn + editor.playhead - slot.position
+            if w.contains(f) {
+                let px = laneX(f, first.rect)
+                Theme.accent.setFill()
+                NSRect(x: px.rounded() - 0.5, y: first.rect.minY, width: 1.5, height: last.rect.maxY - first.rect.minY).fill()
+            }
+        }
+
+        // Per version: how far the master departs from it here, per octave band and in loudness; and the guess.
+        var y = (lanes.last?.rect.maxY ?? rect.minY) + 10
+        for (i, v) in panel.versions.enumerated() {
+            let x = explanations[i]
+            let title = "Master against the \(v.word) here, compared with the rest of the track (dB):"
+            (title as NSString).draw(at: NSPoint(x: rect.minX + 10, y: y), withAttributes: attrs(.systemFont(ofSize: 10, weight: .medium), Theme.secondaryText))
+            let values: [Double?] = (x?.bands ?? Array(repeating: nil, count: 8)) + [x?.loudness]
+            let labels = DifferenceExplanation.bandNames + ["Level"]
+            let cell: CGFloat = 50, chartTop = y + 16, chart: CGFloat = 40
+            for (k, value) in values.enumerated() {
+                let cx = rect.minX + 10 + CGFloat(k) * cell + (k == 8 ? 12 : 0)
+                let zero = chartTop + chart / 2
+                Theme.separator.setFill()
+                NSRect(x: cx, y: zero, width: cell - 10, height: 1).fill()
+                let limit = k == 8 ? DifferenceExplanation.levelDeparture : DifferenceExplanation.bandDeparture
+                if let value {
+                    let h = CGFloat(max(-1, min(1, value / 9))) * chart / 2
+                    (abs(value) >= limit ? Theme.warning : Theme.secondaryText).setFill()
+                    NSRect(x: cx + 8, y: min(zero, zero - h), width: cell - 26, height: max(1, abs(h))).fill()
+                }
+                let text = value.map { String(format: "%+.1f", $0) } ?? "–"
+                (text as NSString).draw(at: NSPoint(x: cx + 2, y: chartTop + chart + 1),
+                                        withAttributes: attrs(Theme.monoDigits(10), value.map { abs($0) >= limit } == true ? Theme.warning : Theme.primaryText))
+                (labels[k] as NSString).draw(at: NSPoint(x: cx + 2, y: chartTop + chart + 14),
+                                             withAttributes: attrs(.systemFont(ofSize: 9), Theme.secondaryText))
+            }
+            let sentence = x?.sentence ?? (doc.isExplaining(entry, v, span: panel.span) ? "Reading both files…" : "Cannot read the files.")
+            let lead = panel.versions.count > 1 ? "\(v.title): " : ""
+            ((lead + sentence) as NSString).draw(in: NSRect(x: rect.minX + 10, y: chartTop + chart + 30, width: rect.width - 20, height: 16),
+                                                 withAttributes: attrs(.systemFont(ofSize: 12, weight: .medium), x == nil ? Theme.secondaryText : Theme.primaryText, truncate: true))
+            y += Self.panelNumbersHeight
+        }
+
+        // Confirm, Replace File… for each version, Close.
+        var actions: [RowAction] = []
+        let open = panel.versions.contains { if case let .differs(d)? = doc.premasterDifference(entry, $0) { return !d.confirmed } else { return false } }
+        if open { actions.append(panel.versions.count > 1 ? .confirmBoth : .confirmDifference(panel.versions[0])) }
+        actions += panel.versions.map { .replace($0) }
+        actions.append(.closeDifference)
+        var right = rect.maxX - 10
+        for action in actions.reversed() {
+            let l = NSAttributedString(string: action.title, attributes: attrs(.systemFont(ofSize: 11, weight: .semibold), Theme.accent))
+            let bw = l.size().width + 14
+            let br = NSRect(x: right - bw, y: rect.maxY - 26, width: bw, height: 19)
+            Theme.accent.withAlphaComponent(0.18).setFill()
+            NSBezierPath(roundedRect: br, xRadius: 4, yRadius: 4).fill()
+            l.draw(at: NSPoint(x: br.minX + 7, y: br.minY + 2))
+            actionRects[entry.id, default: []].append((br, action))
+            right -= bw + 6
+        }
+    }
+
+    /// The difference view as drawn, for the self-test: the lanes, the numbers and guesses, and the buttons.
+    func panelButtons(_ id: UUID) -> [(rect: NSRect, action: RowAction)] {
+        guard let panel = editor.differencePanel, panel.entryID == id else { return [] }
+        return (actionRects[id] ?? []).filter {
+            switch $0.action {
+            case .replace, .closeDifference: return true
+            case .confirmBoth, .confirmDifference: return $0.rect.minY > (rowRect(id)?.maxY ?? 0) - panelHeight(panel)
+            default: return false
+            }
+        }
     }
 
     private func drawWave(_ row: Row, entry: SequenceEntry, version: SequenceVersion, wave: NSRect, playing: Bool, missing: Bool,
@@ -1279,6 +1975,18 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
                 if case let .locate(version) = hit.action { onLocate(id, version) } else { onRowAction(id, hit.action) }
                 return
             }
+            if let bar = placedBars(row, entry).first(where: { $0.rect.contains(p) }) {
+                press = .none
+                onRowAction(id, .showDifference(bar.bar.versions, span: bar.bar.span))
+                return
+            }
+            if let panel = editor.differencePanel, panel.entryID == id, let rect = panelRect(row), rect.contains(p) {
+                press = .none
+                if let f = panelFrame(at: p, row: row), let slot = row.slot {
+                    editor.locate(slot.position + min(max(f - slot.sourceIn, 0), max(slot.length - 1, 0)))
+                }
+                return
+            }
             // Gap on the line below the row: drag up and down, double click to type.
             if row.slot.map({ $0.index < editor.sequenceTimeline.slots.count - 1 }) == true, gapRect(in: row.rect).contains(p) {
                 if event.clickCount >= 2 {
@@ -1298,7 +2006,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
                 press = .handle(id: id, handle: h, down: p, startValue: start)
                 return
             }
-            if event.clickCount >= 2, titleRect(in: row.rect).contains(p) {
+            if event.clickCount >= 2, trackRect(in: row.rect).contains(p) {
                 press = .none
                 editor.clickSequenceRow(id, command: false, shift: false)
                 beginEditing(.title(id))
@@ -1515,7 +2223,7 @@ final class SequenceListView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
         case .title:
             field.stringValue = entry.title
             field.alignment = .left
-            field.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+            field.font = NSFont.systemFont(ofSize: 11)
             liveTitle = entry.title
         case .gap:
             field.stringValue = String(format: "%.1f", entry.gap)

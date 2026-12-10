@@ -1,0 +1,65 @@
+# Sequence row (0.16.1): line 2 follows the switch, one status line per version, the TRACK column's width.
+# Media: python3 scripts/selftest/make-row-status.py and python3 scripts/selftest/make-handover-album.py.
+# Done when: line 2 is the reference master name on Master (the pre-master name on a row without pre-masters), the
+# pre-master name on Pre-master, the clean name on Clean, and "no pre-master yet" / "no clean" in orange where the row
+# has no such file; a row whose pre-master and clean both differ has a P line and a C line, each with its own Go To and
+# Confirm and tooltips naming the version; a confirmed difference reads "difference …, confirmed" with Go To only; a
+# narrow column shortens the words, never the time range; the border drags, a double-click fits the longest name (at
+# most half the window), and the width comes back after reopening.
+sets winsize 1400 860
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-rowstatus/masters/Two Faces 07 Rev Nov03 Master.wav" "/tmp/tape-rowstatus/masters/Other Side 08 Rev Nov03 Master.wav" "/tmp/tape-rowstatus/masters/Northern Line (Extended Club Version) 11 Rev Nov03 Final Master.wav"
+sequence waitloaded
+sequence mute
+
+# Masters only: line 2 is the pre-master name the export writes the masters under; Pre-master and Clean say none.
+sequence lines 1
+key 2
+sequence lines 1
+key 3
+sequence lines 1
+key 1
+
+sequence addpre /tmp/tape-rowstatus/versions
+sequence addpre ok
+sequence aligned
+sequence confirmdiff 2
+sequence column drag 60
+
+# Master: the reference master name; row 3 has neither a pre-master nor a clean.
+sequence lines 1
+sequence lines 3
+sequence statuslines 1
+sequence statuslines 2
+sequence statuslines 3
+snapshot /tmp/tape-rowstatus-master.png
+key 2
+sequence lines 1
+sequence lines 3
+sequence statuslines 1
+sequence statuslines 2
+snapshot /tmp/tape-rowstatus-premaster.png
+key 3
+sequence lines 1
+sequence lines 3
+sequence statuslines 1
+sequence statuslines 2
+snapshot /tmp/tape-rowstatus-clean.png
+key 1
+
+# Narrow: the words get shorter, the range stays.
+sequence column drag -400
+sequence statuslines 1
+sequence statuslines 2
+snapshot /tmp/tape-rowstatus-narrow.png
+
+# Fit: the longest name; then a very wide drag stops at half the window.
+sequence column fit
+sequence column drag 2000
+sequence column fit
+sequence column drag 37
+sequence reopen
+sequence waitloaded
+sequence column now
+quit

@@ -84,6 +84,11 @@ extension MainWindowController {
         case let .align(version): presentAlign(id, version)
         case let .goToDifference(version): editor.goToDifference(id, version)
         case let .confirmDifference(version): tapeDocument.confirmDifference(id, version)
+        case .goToBoth: editor.goToDifference(id, versions: [.premaster, .clean])
+        case .confirmBoth: tapeDocument.confirmDifferences(id, [.premaster, .clean])
+        case let .replace(version): locateSequenceFile(id, version: version)
+        case .closeDifference: editor.differencePanel = nil
+        case let .showDifference(versions, span): editor.goToDifference(id, versions: versions, span: span)
         }
     }
 

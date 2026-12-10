@@ -103,6 +103,9 @@ enum MainMenu {
         }
 
         let sequence = submenu(main, "Sequence")
+        for (title, action) in sequenceCommands { item(sequence, title, action, "") }
+        sequence.addItem(.separator())
+        sequence.delegate = sequenceList
         item(sequence, "Next Transition", #selector(MainWindowController.nextTransition(_:)), key(NSRightArrowFunctionKey), [])
         item(sequence, "Previous Transition", #selector(MainWindowController.previousTransition(_:)), key(NSLeftArrowFunctionKey), [])
         sequence.addItem(.separator())
@@ -166,6 +169,16 @@ enum MainMenu {
         return main
     }
 
+    /// The commands that make, rename and delete sequences, in the Sequence menu and the header pop-up.
+    static let sequenceCommands: [(String, Selector)] = [
+        ("New Sequence", #selector(MainWindowController.newSequence(_:))),
+        ("Duplicate Sequence", #selector(MainWindowController.duplicateSequence(_:))),
+        ("Rename Sequence…", #selector(MainWindowController.renameSequence(_:))),
+        ("Delete Sequence…", #selector(MainWindowController.deleteSequence(_:))),
+    ]
+
+    private static let sequenceList = SequenceListMenu()
+
     private static func submenu(_ main: NSMenu, _ title: String) -> NSMenu {
         let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let menu = NSMenu(title: title)
@@ -185,5 +198,32 @@ enum MainMenu {
 
     private static func key(_ functionKey: Int) -> String {
         String(Character(UnicodeScalar(UInt16(functionKey))!))
+    }
+}
+
+/// One item per sequence after the commands, the shown one checked, while the project has two or more.
+@MainActor
+final class SequenceListMenu: NSObject, NSMenuDelegate {
+    static let itemTag = 7700
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for item in menu.items where item.tag == Self.itemTag { menu.removeItem(item) }
+        let controller = NSApp.mainWindow?.windowController as? MainWindowController
+            ?? NSApp.orderedWindows.lazy.compactMap { $0.windowController as? MainWindowController }.first
+        guard let p = controller?.editor.document.project,
+              p.sequences.count > 1 else { return }
+        var at = MainMenu.sequenceCommands.count + 1
+        for s in p.sequences {
+            let item = NSMenuItem(title: s.name.isEmpty ? "Untitled" : s.name, action: #selector(MainWindowController.showSequenceItem(_:)),
+                                  keyEquivalent: "")
+            item.representedObject = s.id
+            item.state = s.id == p.activeSequenceID ? .on : .off
+            item.tag = Self.itemTag
+            menu.insertItem(item, at: at)
+            at += 1
+        }
+        let line = NSMenuItem.separator()
+        line.tag = Self.itemTag
+        menu.insertItem(line, at: at)
     }
 }

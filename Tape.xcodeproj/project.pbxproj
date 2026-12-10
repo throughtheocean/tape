@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		00B5C0909B080673ECB6B558 /* SequenceNamingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A35AC6741A331C77AA46B8F0 /* SequenceNamingSheet.swift */; };
 		02C0A7E376901EEC6CC220AC /* HardwarePresets in Frameworks */ = {isa = PBXBuildFile; productRef = 61A3A93CCD7D97A66CF2D5BD /* HardwarePresets */; };
 		05953DA9D39E7850470BF191 /* TimelineRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C6E5C15D1404550C948BCF5 /* TimelineRenderer.swift */; };
 		075616A34081AE7E472322DA /* LoudnessMeterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCDF14646D1D2926481BD7E /* LoudnessMeterView.swift */; };
@@ -26,6 +27,7 @@
 		3A2ACFB2EC93C2C2FE13E4E7 /* RecordRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0EAA73E0D4806827A756D0 /* RecordRow.swift */; };
 		4397B06B47645C08126603EF /* PairingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9F1DA46DD275B58A9808E7 /* PairingSheet.swift */; };
 		61DA5651EAAC148B7931AC3C /* EditorController+Tracks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 673E0BA64A4334F7B01EBAF2 /* EditorController+Tracks.swift */; };
+		649820FF7E311CCDFE3F708D /* MainWindowController+Sequences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92D1F62C332E0EA99BC7525C /* MainWindowController+Sequences.swift */; };
 		661F2D09F5CF01B024CBECB0 /* ProgressSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0B32FE27F6EF644DE9AEB5 /* ProgressSheet.swift */; };
 		6A28821FA87E29E334D3957E /* TimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314F43268D44A239651F929E /* TimelineView.swift */; };
 		6BF330A01D9CCD9B722E1325 /* TapeHelp.html in Resources */ = {isa = PBXBuildFile; fileRef = C57FFF187E6D136D609D6199 /* TapeHelp.html */; };
@@ -99,6 +101,8 @@
 		8584A24172F167D789D40B89 /* Tape.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tape.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8645F075A539B0D8304FAFCB /* MainWindowController+Sequence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MainWindowController+Sequence.swift"; sourceTree = "<group>"; };
 		86A48630D1CC175D2F2B4E6D /* TransportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportPanel.swift; sourceTree = "<group>"; };
+		92D1F62C332E0EA99BC7525C /* MainWindowController+Sequences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MainWindowController+Sequences.swift"; sourceTree = "<group>"; };
+		A35AC6741A331C77AA46B8F0 /* SequenceNamingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SequenceNamingSheet.swift; sourceTree = "<group>"; };
 		A62970A68635979ED9ED72C8 /* SequenceInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SequenceInspector.swift; sourceTree = "<group>"; };
 		A973D8F2201B19458E321BDB /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		AB81A6302F5CC78B60F90F2E /* RegionInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionInspector.swift; sourceTree = "<group>"; };
@@ -143,6 +147,7 @@
 			children = (
 				F346F9A6448833AFEB82A539 /* AlignPremasterSheet.swift */,
 				4A9F1DA46DD275B58A9808E7 /* PairingSheet.swift */,
+				A35AC6741A331C77AA46B8F0 /* SequenceNamingSheet.swift */,
 			);
 			path = Sequence;
 			sourceTree = "<group>";
@@ -214,6 +219,7 @@
 				2FD2C7436E6285B7F6264F56 /* MainWindowController+Collect.swift */,
 				C3F2BACA6ED395C2E316F1BD /* MainWindowController+Locate.swift */,
 				8645F075A539B0D8304FAFCB /* MainWindowController+Sequence.swift */,
+				92D1F62C332E0EA99BC7525C /* MainWindowController+Sequences.swift */,
 				E6068354885E63A68CCE07E8 /* SidebarResizeHandle.swift */,
 			);
 			path = Editor;
@@ -422,6 +428,7 @@
 				DF99700A875383C2DFA66028 /* MainWindowController+Collect.swift in Sources */,
 				CAF8F564A216F53407C0A931 /* MainWindowController+Locate.swift in Sources */,
 				21D16844E3E1587EA7FC81BB /* MainWindowController+Sequence.swift in Sources */,
+				649820FF7E311CCDFE3F708D /* MainWindowController+Sequences.swift in Sources */,
 				F5FA68136B342E6D25633B48 /* MainWindowController.swift in Sources */,
 				87576A56C6B924A25AA627E6 /* NamePatternField.swift in Sources */,
 				4397B06B47645C08126603EF /* PairingSheet.swift in Sources */,
@@ -435,6 +442,7 @@
 				F7CEBBFF57F50815FDD3D38F /* RegionInspector.swift in Sources */,
 				9B95D4A36B544DA2DDEFCD0B /* SelfTest.swift in Sources */,
 				C9B319F73725B3BCC9785B91 /* SequenceInspector.swift in Sources */,
+				00B5C0909B080673ECB6B558 /* SequenceNamingSheet.swift in Sources */,
 				0E9C52A373B8219062439EB2 /* SequenceView.swift in Sources */,
 				34A852E77964DEDE6F829DA6 /* Shaders.metal in Sources */,
 				088A1C6E6CFE006CEA282187 /* SidebarResizeHandle.swift in Sources */,
@@ -601,7 +609,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.15.2;
+				MARKETING_VERSION = 0.17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.runningoncliffs.tape;
 				PRODUCT_NAME = Tape;
 				SDKROOT = macosx;
@@ -626,7 +634,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.15.2;
+				MARKETING_VERSION = 0.17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.runningoncliffs.tape;
 				PRODUCT_NAME = Tape;
 				SDKROOT = macosx;

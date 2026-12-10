@@ -167,7 +167,7 @@ public struct PremasterAlignmentRecord: Equatable, Sendable {
 }
 
 /// A row of a sequence as stored: its decisions, and the track it plays.
-struct SequenceRow: Equatable, Sendable {
+struct SequenceRow: Codable, Equatable, Sendable {
     var id: UUID
     var track: UUID
     var title: String
@@ -239,7 +239,10 @@ extension Project {
         }
         let known = importing ? [:] : Dictionary(self.sequence?.entries.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         var order: [UUID] = []
-        if !importing { for e in self.sequence?.entries ?? [] { if let t = rowTracks[e.id], !order.contains(t) { order.append(t) } } }
+        if !importing {
+            for e in self.sequence?.entries ?? [] { if let t = rowTracks[e.id], !order.contains(t) { order.append(t) } }
+            for rows in parkedRowsInOrder { for case let .row(r) in rows.items where !order.contains(r.track) { order.append(r.track) } }
+        }
         let items = sequence.items.map { item -> SequenceRows.Item in
             switch item {
             case let .sideBreak(id): return .sideBreak(id: id)
@@ -272,12 +275,15 @@ extension Project {
         rowTracks[row].flatMap { facts.tracks[$0] }?.file(version)
     }
 
-    /// The files the sequence plays, each once, in row order (master, then pre-master, then clean).
+    /// The files the sequences play, each once, in row order (master, then pre-master, then clean): the shown one's
+    /// first, then the others' in menu order.
     public var sequenceFileIDs: [UUID] {
         var out: [UUID] = []
-        for e in sequence?.entries ?? [] {
-            for id in SequenceVersion.allCases.compactMap({ fileID(row: e.id, $0) }) where !out.contains(id) { out.append(id) }
+        func add(_ track: SequenceTrack?) {
+            for id in SequenceVersion.allCases.compactMap({ track?.file($0) }) where !out.contains(id) { out.append(id) }
         }
+        for e in sequence?.entries ?? [] { add(rowTracks[e.id].flatMap { facts.tracks[$0] }) }
+        for rows in parkedRowsInOrder { for case let .row(r) in rows.items { add(facts.tracks[r.track]) } }
         return out
     }
 
@@ -362,18 +368,24 @@ extension Project {
     private mutating func followMaster(rowsWhere track: (UUID) -> Bool, from old: SequenceFile, to new: SequenceFile) {
         let ratio = new.sampleRate / max(old.sampleRate, 1)
         let was = SequenceEntry.title(for: old), now = SequenceEntry.title(for: new)
-        guard ratio != 1 || was != now, var rows = sequenceRows else { return }
+        guard ratio != 1 || was != now else { return }
         func scaled(_ f: Int64) -> Int64 { ratio == 1 ? f : Int64((Double(f) * ratio).rounded()) }
-        for i in rows.items.indices {
-            guard case var .row(r) = rows.items[i], track(r.track) else { continue }
-            r.trimStart = scaled(r.trimStart)
-            r.trimEnd = r.trimEnd.map(scaled)
-            r.fadeIn.length = scaled(r.fadeIn.length)
-            r.fadeOut.length = scaled(r.fadeOut.length)
-            if r.title == was { r.title = now }
-            rows.items[i] = .row(r)
+        func follow(_ rows: inout SequenceRows) {
+            for i in rows.items.indices {
+                guard case var .row(r) = rows.items[i], track(r.track) else { continue }
+                r.trimStart = scaled(r.trimStart)
+                r.trimEnd = r.trimEnd.map(scaled)
+                r.fadeIn.length = scaled(r.fadeIn.length)
+                r.fadeOut.length = scaled(r.fadeOut.length)
+                if r.title == was { r.title = now }
+                rows.items[i] = .row(r)
+            }
         }
-        sequenceRows = rows
+        if var rows = sequenceRows {
+            follow(&rows)
+            sequenceRows = rows
+        }
+        for id in parkedRows.keys { follow(&parkedRows[id]!) }
     }
 
     /// The row's track gets `file` as its pre-master. `keepAlignment`: the offset stays, for the files it was set for

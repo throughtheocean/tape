@@ -1,0 +1,38 @@
+# The real case (0.17.0): what the difference view says for A3 (Spectral Pulses) and B3 (Sine Excavation).
+# A copy only, never the original: before the run,
+#   rm -rf /tmp/tape-gate03 && mkdir -p /tmp/tape-gate03 && cp -R ~/Desktop/MaikBluhm-GateOfYear-03.tape "/tmp/tape-gate03/GateOfYear-03 copy.tape"
+# The copy opens in Sequence with the switch on Pre-master.
+sets winsize 1500 980
+wait 1
+openpackage "/tmp/tape-gate03/GateOfYear-03 copy.tape"
+wait 2
+sequence waitloaded
+sequence mute
+sequence aligned
+sequence sides
+sequence checksections 3 premaster
+sequence checksections 3 clean
+sequence checksections 7 premaster
+sequence checksections 7 clean
+
+# A3: item 3.
+sequence statuslines 3
+sequence bars 3
+sequence clickbar 3 0
+sequence panel wait
+snapshot /tmp/tape-gate03-A3.png
+
+# B3: item 7 (after the side break), two spans.
+sequence statuslines 7
+sequence bars 7
+sequence clickbar 7 0
+sequence panel wait
+snapshot /tmp/tape-gate03-B3-1.png
+sequence clickbar 7 1
+sequence panel wait
+snapshot /tmp/tape-gate03-B3-2.png
+key 2
+sequence bars 7
+key 3
+sequence bars 7
+quit

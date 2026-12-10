@@ -46,10 +46,7 @@ public struct SelfContainedCopy: Sendable {
         for s in project.sources where played.contains(s.id) {
             if case let .external(path, _) = s.location { add(path, package.resolve(s), name: (path as NSString).lastPathComponent) }
         }
-        for e in project.sequence?.entries ?? [] {
-            add(e.file.path, sequenceFile(e.file), name: e.file.fileName)
-            for p in SequenceVersion.aligned.compactMap({ e.source($0)?.file }) { add(p.path, sequenceFile(p), name: p.fileName) }
-        }
+        for f in project.allSequenceFiles { add(f.path, sequenceFile(f), name: f.fileName) }
         // Below the deepest folder they all share; the same file under two keys is copied once.
         let folders = externals.map { Self.components($0.url.deletingLastPathComponent()) }
         var common = folders.first ?? []

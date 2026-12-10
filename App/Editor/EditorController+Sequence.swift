@@ -349,13 +349,24 @@ extension EditorController {
 
     /// The playhead `differencePreRoll` seconds before the first part where the row's master and pre-master (or
     /// `version`) differ, inside the row, so play and the switch compare them there.
-    func goToDifference(_ id: UUID, _ version: SequenceVersion = .premaster) {
-        guard let e = sequence.entry(id), case let .differs(d)? = document.premasterDifference(e, version), let first = d.spans.first,
-              let slot = sequenceTimeline.slot(id) else { return NSSound.beep() }
+    func goToDifference(_ id: UUID, _ version: SequenceVersion = .premaster) { goToDifference(id, versions: [version]) }
+
+    /// Go To, or a click on a span's bar: the playhead a few seconds before span `span`, and the difference view open
+    /// under the row. The same again closes the view.
+    func goToDifference(_ id: UUID, versions: [SequenceVersion], span: Int = 0) {
+        guard let v = versions.first, let e = sequence.entry(id), case let .differs(d)? = document.premasterDifference(e, v),
+              d.spans.indices.contains(span), let slot = sequenceTimeline.slot(id) else { return NSSound.beep() }
+        let panel = DifferencePanel(entryID: id, versions: versions, span: span)
+        if differencePanel == panel {
+            differencePanel = nil
+            return
+        }
         let rate = sequenceTimeline.rate
-        let within = Int64(((first.start - Self.differencePreRoll) * rate).rounded()) - slot.sourceIn
+        let within = Int64(((d.spans[span].start - Self.differencePreRoll) * rate).rounded()) - slot.sourceIn
         locate(slot.position + min(max(within, 0), max(slot.length - 1, 0)))
         sequenceSelection = [id]
+        differencePanel = panel
+        for v in versions { _ = document.explanation(e, v, span: span) }
     }
 
     static let differencePreRoll = 3.0

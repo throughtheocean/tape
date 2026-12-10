@@ -1,0 +1,52 @@
+# Sequence row lines (0.15.3): line 1 is the file name of the version the switch shows, line 2 the export name with
+# the title in it.
+# Media: python3 scripts/selftest/make-handover-album.py.
+# Done when: a typed title with a replaced master shows the new file on line 1 and the old title in line 2 ("Title
+# kept"); the switch on Pre-master shows the pre-master's file and on Clean a row without a clean shows the pre-master
+# it plays; a rename in the Finder shows at once on line 1; editing line 2 changes the title, not the file.
+shell mkdir -p /tmp/tape-handover/Copies
+shell cp "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/Copies/02 Halo master v4.wav"
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+sequence lines 1
+sequence lines 2
+sequence lines 3
+
+# A typed title, then Replace File: the new file on line 1, the old title in line 2.
+sequence title 2 Halo
+sequence fieldkey return
+sequence lines 2
+sequence replace 2 "/tmp/tape-handover/Copies/02 Halo master v4.wav"
+sequence lines 2
+sequence titlestate 2
+
+# The switch: Pre-master shows the pre-master's file; Clean shows the clean, or (row 3 has none) the pre-master.
+key 2
+sequence lines 1
+sequence lines 3
+key 3
+sequence lines 1
+sequence lines 3
+key 1
+sequence lines 1
+
+# Renamed in the Finder: line 1 at once, line 2 follows (its title came from the file).
+shell mv "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/01 Night Drive - Master v2.wav"
+sequence checkfiles
+sequence lines 1
+shell mv "/tmp/tape-handover/masters/01 Night Drive - Master v2.wav" "/tmp/tape-handover/masters/01 Night Drive - Master.wav"
+sequence checkfiles
+sequence lines 1
+
+# Editing line 2 changes the title, not the file.
+sequence title 3 Undertow
+sequence fieldkey return
+sequence lines 3
+sequence entry 3
+quit

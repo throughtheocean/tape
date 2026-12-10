@@ -275,6 +275,31 @@ final class HandoverExportTests: XCTestCase {
         p.cleans = []
         p.references = peaks(p.references[0], Array(repeating: -1.0, count: 12))
         XCTAssertEqual(p.limitedWarnings, [], "reference masters are limited on purpose")
+        XCTAssertEqual(p.limitedChecks, [])
+    }
+
+    /// Tracks not measured yet: the group waits instead of giving a result, and gives it once they are in.
+    func testTheLimitedCheckWaitsForUnmeasuredTracks() {
+        let (seq, pres, cleans) = album()
+        var p = plan(seq, pres, cleans)
+        let t = p.tracks[0]
+        var group = peaks(t, Array(repeating: -1.0, count: 12))
+        for i in 7..<12 { group[i].measurement = nil }
+        p.tracks = group
+        p.cleans = []
+        XCTAssertEqual(p.limitedChecks.map(\.text), ["Limited check: waiting for 5 tracks"])
+        XCTAssertEqual(p.limitedWarnings, [], "no result while it waits")
+        XCTAssertEqual(p.limitedWaiting, 5)
+        p.tracks = peaks(t, Array(repeating: -1.0, count: 12))
+        XCTAssertEqual(p.limitedWarnings, ["12 of 12 tracks peak at exactly -1.0 dBTP. They look limited. "
+                                           + "A pre-master is normally the version without the limiter."])
+        XCTAssertEqual(p.limitedWaiting, 0)
+        p.cleans = peaks(p.cleans.first ?? t, [-2, -3, -4, -5])
+        p.cleans[0].measurement = nil
+        XCTAssertEqual(p.limitedChecks.last?.text, "Limited check: waiting for 1 clean version")
+        p.tracks = peaks(t, [-1, -1, -1])
+        p.tracks[0].measurement = nil
+        XCTAssertEqual(p.limitedChecks.count, 1, "fewer than four tracks: no check, so nothing to wait for")
     }
 
     // MARK: Paste Titles

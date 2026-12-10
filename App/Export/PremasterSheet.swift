@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import TapeCore
 
@@ -28,6 +29,8 @@ final class PremasterSession: ObservableObject {
     private(set) var exported: URL?
     private let cancelFlag = AtomicInt64(0)
 
+    private var measured: AnyCancellable?
+
     init(editor: EditorController) {
         self.editor = editor
         let options = PremasterOptions.remembered
@@ -38,6 +41,11 @@ final class PremasterSession: ObservableObject {
         offered = note
         offerNote()
         plan.engineerNote = note
+        // While the limited check waits, the plan follows the measurements as they come in.
+        measured = editor.document.$sequenceMeasurements.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self, !self.isExporting, self.plan.limitedWaiting > 0 else { return }
+            self.replan()
+        }
     }
 
     /// Offers the texts for what goes out (the clean text, the reference sentence after it), again whenever the boxes
@@ -301,7 +309,7 @@ struct PremasterSheet: View {
             Text("\(session.folderPreview)   \(plan.fileList.count + 1) files")
                 .font(.system(size: 11, weight: .semibold).monospaced())
             fileList
-            if !plan.blockers.isEmpty || !plan.issues.isEmpty || !plan.withoutClean.isEmpty || !plan.limitedWarnings.isEmpty
+            if !plan.blockers.isEmpty || !plan.issues.isEmpty || !plan.withoutClean.isEmpty || !plan.limitedChecks.isEmpty
                 || (plan.sides + plan.cleanSides).contains(where: { $0.blockedReason != nil }) {
                 checks
             }
@@ -372,8 +380,12 @@ struct PremasterSheet: View {
                 ForEach(plan.issues.filter { !$0.blocks }, id: \.id) { issue in
                     Label(issue.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                ForEach(plan.limitedWarnings, id: \.self) { text in
-                    Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                ForEach(plan.limitedChecks, id: \.text) { check in
+                    if case .warning = check {
+                        Label(check.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    } else {
+                        Label(check.text, systemImage: "clock").foregroundStyle(Color.tapeSecondary)
+                    }
                 }
                 if plan.blockers.isEmpty {
                     Text("Warnings only: nothing is changed or fixed. Export goes ahead as you set it.")

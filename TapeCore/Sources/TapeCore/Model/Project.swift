@@ -260,6 +260,13 @@ public struct Project: Equatable, Sendable {
     var joinedSequence: TapeSequence?
     /// Track id by row id.
     var rowTracks: [UUID: UUID] = [:]
+    /// Every sequence of the project in menu order; `sequenceRows` holds the shown one's, `parkedRows` the others'.
+    var sequenceList = [SequenceName(id: Project.firstSequenceID)]
+    var activeSequence = Project.firstSequenceID
+    var parkedRows: [UUID: SequenceRows] = [:]
+
+    /// The id of a project's only sequence, which a document with one sequence does not store.
+    static let firstSequenceID = UUID(uuidString: "5E9E0000-0000-4000-8000-000000000001")!
 
     /// The running order of the Sequence view, apart from the timeline, with each row's files and alignment; nil
     /// until the first file is added. Setting it changes decisions and adds rows; files and alignments of rows it
@@ -284,7 +291,7 @@ public struct Project: Equatable, Sendable {
     /// The same document: what the timeline and the sequence's rows show. The ids of files and tracks are not part.
     public static func == (a: Project, b: Project) -> Bool {
         a.sessionRate == b.sessionRate && a.channelCount == b.channelCount && a.sources == b.sources && a.regions == b.regions
-            && a.tracks == b.tracks && a.master == b.master && a.sequence == b.sequence
+            && a.tracks == b.tracks && a.master == b.master && a.sequence == b.sequence && a.sameSequences(as: b)
     }
 
     public var length: Int64 { regions.map(\.end).max() ?? 0 }
@@ -338,7 +345,10 @@ public struct Project: Equatable, Sendable {
 }
 
 extension Project: Codable {
-    private enum Keys: String, CodingKey { case sessionRate, channelCount, sources, regions, tracks, master, sequence }
+    private enum Keys: String, CodingKey {
+        case sessionRate, channelCount, sources, regions, tracks, master, sequence
+        case sequenceFiles, sequenceTracks, pairAlignments, sequences, activeSequence
+    }
 
     /// A track as stored on disk: its fields plus its regions.
     private struct TrackFile: Codable {
@@ -376,7 +386,11 @@ extension Project: Codable {
             tracks = []
             regions = try c.decode([VersionOneRegion].self, forKey: .regions).map(\.region)
         }
-        store(sequence, importing: true)
+        if c.contains(.sequences) {
+            try read(SequenceSetsFile(from: decoder))
+        } else {
+            store(sequence, importing: true)
+        }
         sortRegions()
     }
 
@@ -393,6 +407,7 @@ extension Project: Codable {
         }
         try c.encode(files, forKey: .tracks)
         try c.encodeIfPresent(sequence, forKey: .sequence)
+        if sequenceList.count > 1 { try setsFile.encode(to: encoder) }
     }
 }
 
@@ -438,12 +453,17 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var expandSelected = false
     /// Vertical scroll of the lanes, points.
     public var laneScroll: Double = 0
+    /// Each sequence's place in the list, by sequence id, when the project has more than one.
+    public var sequenceViews: [UUID: SequenceViewState] = [:]
+    /// The Sequence view's TRACK column as dragged, points; nil for its default width.
+    public var sequenceTitleWidth: Double?
 
     public init() {}
 
     private enum Keys: String, CodingKey {
         case playhead, range, loopEnabled, viewStart, samplesPerPoint, amplitudeZoom
         case multitrack, compare, sequence, sequencePlayhead, sequenceVersion, selectedTrack, laneHeight, expandSelected, laneScroll
+        case sequenceViews, sequenceTitleWidth
         /// The switch on Clean: written as `sequenceVersion` "premaster" plus this, so a build without the clean
         /// version reads a switch it knows (and finds the field it does not know).
         case sequenceClean
@@ -467,6 +487,10 @@ public struct ViewState: Codable, Equatable, Sendable {
         try c.encode(laneHeight, forKey: .laneHeight)
         try c.encode(expandSelected, forKey: .expandSelected)
         try c.encode(laneScroll, forKey: .laneScroll)
+        try c.encodeIfPresent(sequenceTitleWidth, forKey: .sequenceTitleWidth)
+        if !sequenceViews.isEmpty {
+            try c.encode(Dictionary(uniqueKeysWithValues: sequenceViews.map { ($0.key.uuidString, $0.value) }), forKey: .sequenceViews)
+        }
     }
 
     /// Fields missing from older files keep their defaults.
@@ -488,6 +512,22 @@ public struct ViewState: Codable, Equatable, Sendable {
         laneHeight = try c.decodeIfPresent(Double.self, forKey: .laneHeight) ?? 80
         expandSelected = try c.decodeIfPresent(Bool.self, forKey: .expandSelected) ?? false
         laneScroll = try c.decodeIfPresent(Double.self, forKey: .laneScroll) ?? 0
+        sequenceTitleWidth = try c.decodeIfPresent(Double.self, forKey: .sequenceTitleWidth)
+        let views = try c.decodeIfPresent([String: SequenceViewState].self, forKey: .sequenceViews) ?? [:]
+        sequenceViews = Dictionary(uniqueKeysWithValues: views.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+    }
+}
+
+/// Where one sequence's list was left: its playhead, selected rows and scroll.
+public struct SequenceViewState: Codable, Equatable, Sendable {
+    public var playhead: Int64 = 0
+    public var selection: [UUID] = []
+    public var scroll: Double = 0
+
+    public init(playhead: Int64 = 0, selection: [UUID] = [], scroll: Double = 0) {
+        self.playhead = playhead
+        self.selection = selection
+        self.scroll = scroll
     }
 }
 
@@ -500,8 +540,11 @@ public struct ProjectFile: Codable, Equatable, Sendable {
     /// Format of a document with pre-masters (or the switch on Pre-master). Builds that know only format 3 refuse it
     /// rather than saving it back without them.
     public static let premasterVersion = 4
+    /// Format of a document with two or more sequences. Builds that know only format 4 refuse it rather than saving it
+    /// back with one.
+    public static let sequencesVersion = 5
     /// The newest format this Tape reads.
-    public static let latestVersion = premasterVersion
+    public static let latestVersion = sequencesVersion
 
     public var version: Int
     public var document: Project
@@ -516,6 +559,7 @@ public struct ProjectFile: Codable, Equatable, Sendable {
 
     /// The oldest format that holds everything in `file`, so older builds keep reading what they can.
     public static func version(for file: ProjectFile) -> Int {
+        if file.document.sequences.count > 1 { return sequencesVersion }
         guard let sequence = file.document.sequence else { return currentVersion }
         if sequence.entries.contains(where: { $0.premaster != nil || $0.clean != nil }) || file.view.sequenceVersion != .master {
             return premasterVersion

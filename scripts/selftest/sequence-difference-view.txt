@@ -1,0 +1,65 @@
+# The difference view (0.17.0): bars on the row, one finding when the pre-master and the clean agree, the panel.
+# Media: python3 scripts/selftest/make-difference-view.py.
+# Done when: row 1 (pre-master and clean differ over the same span; the clean at 44.1 kHz) says "P and C both differ
+# …" once with one Go To and one Confirm, which confirms both in one undo step; its bar shows on Master, Pre-master and
+# Clean; a click on the bar opens the panel with three lanes at the same x (0 columns apart, the clean's other rate
+# too), numbers per band, a guess per version, and Confirm, Replace…, Close; a second click and Escape close it; row 2's
+# span is orange, grey once confirmed, and still grey and confirmed after reopening.
+sets winsize 1500 980
+wait 1
+key cmd+shift+r
+sequence drop end "/tmp/tape-diffview/masters/Same Span 01 Master.wav" "/tmp/tape-diffview/masters/Moved Part 02 Master.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-diffview/versions
+sequence addpre ok
+sequence aligned
+sequence waitloaded
+
+# One finding for both versions.
+sequence statuslines 1
+sequence bars 1
+key 2
+sequence bars 1
+key 3
+sequence bars 1
+key 1
+sequence statuslines 2
+sequence bars 2
+
+# The panel: a click on the bar, a second click closes, Escape closes.
+sequence clickbar 1 0
+sequence panel wait
+snapshot /tmp/tape-diffview-panel.png
+sequence clickbar 1 0
+sequence panel
+sequence clickbar 1 0
+key esc
+sequence panel
+sequence clickbar 1 0
+sequence panelbutton Replace Pre-master…
+sequence panelbutton Confirm
+sequence bars 1
+sequence statuslines 1
+key cmd+z
+sequence statuslines 1
+key cmd+shift+z
+sequence statuslines 1
+
+# One version: the panel with two lanes.
+sequence clickbar 2 0
+sequence panel wait
+snapshot /tmp/tape-diffview-panel-one.png
+sequence panelbutton Confirm
+sequence bars 2
+sequence panelbutton Close
+sequence panel
+
+# Confirmed stays confirmed, and grey, after reopening.
+sequence reopen
+sequence waitloaded
+sequence aligned
+sequence bars 1
+sequence bars 2
+sequence statuslines 2
+quit

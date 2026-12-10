@@ -1,0 +1,93 @@
+# Sequence sets (0.16.0): New, Duplicate, Rename and Delete, the naming sheet, switching from the header pop-up, each
+# sequence's place, undo across sequences, and format 5 on disk.
+# Media: python3 scripts/selftest/make-handover-album.py. Writes /tmp/tape-sequence-sets.png (Radio at the default size).
+# Done when: one sequence shows no name and no pop-up; Duplicate asks for both names and Cancel makes nothing; the copy
+# has the album's rows, titles and note and edits stay in it; switching stops playback and brings back each one's
+# selection and scroll; undoing an edit in the other sequence shows it, undoing a file change does not switch; New,
+# Rename and Delete are undo steps; the reopened document has all three sequences.
+wait 1
+sets winsize 1400 860
+key cmd+shift+r
+sequence drop end "/tmp/tape-handover/masters/01 Night Drive - Master.wav" "/tmp/tape-handover/masters/02 Halo master v3.wav" "/tmp/tape-handover/masters/03 Paper Moon_MST.wav" "/tmp/tape-handover/masters/04 Saltwater Rev 09 Master.wav" "/tmp/tape-handover/masters/05 Glass House (Master).wav" "/tmp/tape-handover/masters/06 Undertow - Master.wav" "/tmp/tape-handover/masters/07 Fever Dream master.wav" "/tmp/tape-handover/masters/08 Lantern - Master.wav" "/tmp/tape-handover/masters/09 Mastermind - Master.wav" "/tmp/tape-handover/masters/10 Low Tide_master_final.wav" "/tmp/tape-handover/masters/11 Northern Line - Master.wav" "/tmp/tape-handover/masters/12 Goodnight - MASTER.wav"
+sequence waitloaded
+sequence mute
+sequence addpre /tmp/tape-handover/versions
+sequence addpre ok
+sequence aligned /tmp/tape-handover/truth.json
+sequence albumfield album click
+sequence albumfield album type Gate of Years
+sequence albumfield album return
+sequence title 2 Halo
+sequence fieldkey return
+sequence setnote Side A runs hot
+sets log one sequence
+
+# Duplicate names both; Cancel makes nothing.
+menu Duplicate Sequence
+sets naming
+sets naming cancel
+sets log after cancel
+menu Duplicate Sequence
+sets naming Vinyl|Radio
+sets naming ok
+sets log after duplicate
+sets rows
+
+# Edits in the copy stay in it.
+sequence click 12
+menu Delete
+sequence title 1 Night Drive (Radio Edit)
+sequence fieldkey return
+sequence setnote Radio: limit harder
+key space
+wait 1
+sets select 2 3
+sets scroll 120
+sets log Radio playing
+sets show Vinyl
+sets log Vinyl
+sets rows
+sets select 7
+sets show Radio
+sets log back on Radio
+sets rows
+
+# Undo across sequences: an edit in Radio shows Radio; a file change made in Vinyl undoes on the shown one.
+sets show Vinyl
+menu Undo
+sets log undo of the Radio note
+menu Redo
+sets log redo
+sets show Vinyl
+sequence click 1
+menu Remove Pre-master
+sets show Radio
+sets rows
+menu Undo
+sets log undo of Remove Pre-master
+sets rows
+sets rows
+
+# New, Rename, Delete: each one undo step.
+menu New Sequence
+sets log new
+menu Rename Sequence…
+sets naming Bonus
+sets naming ok
+sets log renamed
+menu Delete Sequence…
+sheet Delete
+sets log deleted
+menu Undo
+sets log undo delete
+
+# Saved as format 5 and read back.
+sets show Vinyl
+sequence reopen
+sets log reopened
+sets rows
+sets show Radio
+sets log reopened Radio
+sets rows
+wait 1
+snapshot /tmp/tape-sequence-sets.png
